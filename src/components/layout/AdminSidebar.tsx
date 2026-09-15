@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Menu,
   X,
+  BarChart3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
@@ -172,6 +173,7 @@ export function AdminSidebar() {
       groupAr: "النمو",
       groupEn: "Growth",
       items: [
+        { href: `/${locale}/admin/analytics`, labelAr: "التحليلات", labelEn: "Analytics", icon: BarChart3 },
         { href: `/${locale}/admin/discounts`, labelAr: "الخصومات", labelEn: "Discounts", icon: Tag },
       ],
     },

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Analytics } from "@vercel/analytics/next";
 import { getLocale } from "next-intl/server";
 import "./globals.css";
 
@@ -21,6 +22,9 @@ export default async function RootLayout({
         className="min-h-screen flex flex-col bg-[#F9F7F4]"
       >
         {children}
+        {/* Page views and visitors, reported to the Vercel dashboard.
+            Cookie-less, so it needs no consent banner. */}
+        <Analytics />
       </body>
     </html>
   );
