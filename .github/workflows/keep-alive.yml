@@ -1,0 +1,13 @@
+name: Keep Supabase project active
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping production site (generates real Supabase API activity)
+        run: curl -fsS https://albosla.vercel.app/ -o /dev/null

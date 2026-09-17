@@ -1,0 +1,29 @@
+name: Daily database backup
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dump production database
+        run: pg_dump "${{ secrets.SUPABASE_DB_URL }}" -Fc -f backup.dump
+
+      - name: Push dump to private backups repo
+        env:
+          TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+          BACKUP_REPO: menna-meligy/thecompass-backups
+        run: |
+          git clone "https://x-access-token:${TOKEN}@github.com/${BACKUP_REPO}.git" backups-repo
+          mkdir -p backups-repo/dumps
+          cp backup.dump "backups-repo/dumps/$(date +%F).dump"
+          find backups-repo/dumps -name '*.dump' -mtime +30 -delete
+          cd backups-repo
+          git config user.email "actions@github.com"
+          git config user.name "backup-bot"
+          git add .
+          git commit -m "Backup $(date +%F)" || echo "nothing to commit"
+          git push
