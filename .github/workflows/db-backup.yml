@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Dump production database
-        run: pg_dump "${{ secrets.SUPABASE_DB_URL }}" -Fc -f backup.dump
+        run: docker run --rm postgres:17 pg_dump "${{ secrets.SUPABASE_DB_URL }}" -Fc > backup.dump
 
       - name: Push dump to private backups repo
         env:
