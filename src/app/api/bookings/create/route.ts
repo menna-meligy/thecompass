@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { HOLD_MINUTES, capacityFor, parseOfferingKey, priceFor } from "@/lib/offerings";
 import { isPastSlot, normaliseDate, shortTime, slotStartsAtISO } from "@/lib/schedule-dates";
+import { continuationStatus } from "@/lib/continuation";
+import { asRpc } from "@/lib/booking-changes";
 
 export const runtime = "nodejs";
 
@@ -64,6 +66,27 @@ export async function POST(req: NextRequest) {
       },
       { onConflict: "id", ignoreDuplicates: true },
     );
+
+    // A client who already paid for a workshop and still has sessions left never
+    // pays (or uploads a receipt) again: those sessions are claimed through
+    // /api/bookings/continue. Enforced here too, so no other screen or stale tab
+    // can start a second payment for the same workshop.
+    if (offering.offeringType === "group" && offering.workshopId) {
+      const bundle = await continuationStatus(asRpc(admin), user.id, offering.workshopId);
+      if (bundle.eligible) {
+        return NextResponse.json(
+          {
+            error: "has_prepaid_sessions",
+            sessions_left: Math.max(0, bundle.total - bundle.used),
+            message: t(
+              "انت دافع ثمن الورشة دي وفاضلك جلسات. اختار مواعيدهم من صفحة الورشة من غير دفع تاني.",
+              "You've already paid for this workshop and have sessions left. Book them from the workshop page, no second payment needed.",
+            ),
+          },
+          { status: 409 },
+        );
+      }
+    }
 
     // ── Validate the slot is genuinely bookable for this offering ──────────
     const { data: slot } = await admin
