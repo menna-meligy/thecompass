@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { Resend } from "resend";
-import { createAdminClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { offeringTitle, isOfferingType } from "@/lib/offerings";
 import { formatISODate, normaliseDate, shortTime } from "@/lib/schedule-dates";
 
@@ -10,12 +10,39 @@ function getResend() {
   return new Resend(key);
 }
 
+/** Anything a client typed (their name) must not be able to inject markup into a mail. */
+function esc(v: unknown): string {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+/** The one mail a signed-in client may trigger: "I uploaded my receipt". */
+const CLIENT_TYPES = new Set(["admin_new_payment"]);
+/** …and only just after the upload, so it can't be replayed to spam the coach. */
+const NOTIFY_WINDOW_MS = 10 * 60 * 1000;
+
 export async function POST(request: NextRequest) {
-  const body = await request.json();
+  const body = await request.json().catch(() => ({}));
   const { type, booking_id } = body;
 
-  if (!booking_id) {
+  if (!booking_id || typeof booking_id !== "string") {
     return NextResponse.json({ error: "Missing booking_id" }, { status: 400 });
+  }
+
+  // This endpoint can email anyone a booking points at, so it never runs for an
+  // anonymous caller. Admins may send every type; a client only the receipt
+  // notice, and only for their own booking.
+  const session = await createClient();
+  const {
+    data: { user: caller },
+  } = await session.auth.getUser();
+  if (!caller) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const { data: callerProfile } = await session.from("profiles").select("role").eq("id", caller.id).single();
+  const callerIsAdmin = callerProfile?.role === "admin";
+
+  if (!callerIsAdmin && !CLIENT_TYPES.has(type)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const supabase = await createAdminClient();
@@ -23,7 +50,7 @@ export async function POST(request: NextRequest) {
   const { data: booking } = await supabase
     .from("bookings")
     .select(
-      "*, user:profiles(*), workshop:workshops(id, title_ar, title_en), slot:availability_slots(date, start_time, end_time), payment:payments(amount, method, status)",
+      "*, user:profiles(*), workshop:workshops(id, title_ar, title_en), slot:availability_slots(date, start_time, end_time), payment:payments(amount, method, status, receipt_last_attempt_at)",
     )
     .eq("id", booking_id)
     .single();
@@ -32,9 +59,29 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Booking not found" }, { status: 404 });
   }
 
+  if (!callerIsAdmin) {
+    const owner = (booking as { user_id?: string }).user_id;
+    const pays = (booking as { payment?: unknown }).payment;
+    const payList = (Array.isArray(pays) ? pays : pays ? [pays] : []) as {
+      status?: string;
+      receipt_last_attempt_at?: string | null;
+    }[];
+    const fresh = payList.some(
+      (p) =>
+        p.receipt_last_attempt_at &&
+        Date.now() - new Date(p.receipt_last_attempt_at).getTime() < NOTIFY_WINDOW_MS,
+    );
+    if (owner !== caller.id) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (!fresh) {
+      return NextResponse.json({ ok: true, skipped: true, note: "no recent receipt" });
+    }
+  }
+
   const userEmail = (booking as { user?: { email?: string } }).user?.email;
-  const userName = (booking as { user?: { full_name?: string } }).user?.full_name || userEmail || "عميل";
-  const userPhone = (booking as { user?: { phone?: string } }).user?.phone || "-";
+  const userName = esc((booking as { user?: { full_name?: string } }).user?.full_name || userEmail || "عميل");
+  const userPhone = esc((booking as { user?: { phone?: string } }).user?.phone || "-");
   const b = booking as unknown as {
     offering_type?: string | null;
     workshop?: { id: string; title_ar: string; title_en: string } | null;
@@ -104,7 +151,7 @@ export async function POST(request: NextRequest) {
         <p>قام عميل برفع إيصال دفع لحجز جديد:</p>
         <table style="border-collapse: collapse; width: 100%; font-size: 14px;">
           <tr><td style="padding:6px 0; color:#666;">العميل</td><td><strong>${userName}</strong></td></tr>
-          <tr><td style="padding:6px 0; color:#666;">التواصل</td><td>${userEmail || "-"} · ${userPhone}</td></tr>
+          <tr><td style="padding:6px 0; color:#666;">التواصل</td><td>${esc(userEmail) || "-"} · ${userPhone}</td></tr>
           <tr><td style="padding:6px 0; color:#666;">الورشة</td><td><strong>${workshopTitle}</strong></td></tr>
           <tr><td style="padding:6px 0; color:#666;">الموعد</td><td><strong>${slotWhen}</strong></td></tr>
           <tr><td style="padding:6px 0; color:#666;">المبلغ</td><td><strong>${amountStr}</strong> عبر ${methodStr}</td></tr>
@@ -118,7 +165,7 @@ export async function POST(request: NextRequest) {
     `;
   } else if (type === "activation") {
     const activationLink = body.activation_link;
-    if (!activationLink) {
+    if (!activationLink || !/^https?:\/\//i.test(String(activationLink))) {
       return NextResponse.json({ error: "Missing activation_link" }, { status: 400 });
     }
     const { activationEmail: activationEmailFn } = await import("@/lib/email/templates");

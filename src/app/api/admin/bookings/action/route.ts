@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/admin-guard";
 import { sendEmail } from "@/lib/email/resend";
-import { bookingApprovedEmail } from "@/lib/email/templates";
+import { bookingApprovedEmail, receiptRejectedEmail } from "@/lib/email/templates";
+import { continuationStatus } from "@/lib/continuation";
+import { asRpc, changeFailure, getBookingContext, sendMentorCancelMail, titleOf } from "@/lib/booking-changes";
 import { offeringTitle, isOfferingType } from "@/lib/offerings";
 import { slotStartsAtISO } from "@/lib/schedule-dates";
 import { logError } from "@/lib/observability/logger";
@@ -29,10 +31,46 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "bad_request" }, { status: 400 });
   }
 
+  // The coach refusing a receipt or cancelling a booking: one atomic database
+  // step (free the slot, settle the payment, leave an audit row), then tell the
+  // client. Silence here used to leave a client with a session that simply
+  // vanished from their dashboard.
+  if (action === "reject" || action === "cancel") {
+    const db = asRpc(admin);
+    const ctx = await getBookingContext(db, bookingId); // read before the slot is released
+    if (!ctx) return NextResponse.json({ error: "not_found" }, { status: 404 });
+
+    const { data: code } = await db.rpc("mentor_cancel_booking", {
+      p_booking: bookingId,
+      p_actor: userId,
+      p_action: action,
+      p_notes: notes ?? null,
+    });
+    if (code !== "ok") {
+      const f = changeFailure(String(code), false);
+      return NextResponse.json(f.body, { status: f.status });
+    }
+
+    let email: { delivered: boolean } = { delivered: false };
+    if (action === "cancel") {
+      const sent = await sendMentorCancelMail(ctx);
+      email = { delivered: sent.client };
+    } else if (ctx.email) {
+      const { subject, html } = receiptRejectedEmail({
+        userName: ctx.full_name || "صديقنا",
+        workshopTitle: titleOf(ctx),
+        reason: notes ?? null,
+        appUrl: process.env.NEXT_PUBLIC_APP_URL || "",
+      });
+      email = { delivered: (await sendEmail({ to: ctx.email, subject, html })).delivered };
+    }
+    return NextResponse.json({ ok: true, status: "cancelled", released: true, email });
+  }
+
   const { data: booking } = await admin
     .from("bookings")
     .select(
-      `id, status, user_id, offering_type, slot_reserved_at,
+      `id, status, user_id, offering_type, workshop_id, slot_reserved_at,
        user:profiles(email, full_name),
        workshop:workshops(title_ar, title_en),
        slot:availability_slots(date, start_time),
@@ -104,29 +142,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, status: "attended" });
   }
 
-  // reject (receipt refused) and cancel both kill the booking and, crucially,
-  // hand the appointment back to the calendar.
-  if (payment) {
-    await admin
-      .from("payments")
-      .update({
-        status: "failed",
-        admin_approved: false,
-        receipt_validation_status: action === "reject" ? "rejected" : "cancelled",
-        ...(notes ? { admin_approval_notes_ar: notes, admin_approval_notes_en: notes } : {}),
-      })
-      .eq("id", payment.id);
-  }
-
-  const { error } = await admin
-    .from("bookings")
-    .update({ status: "cancelled", payment_cancelled_at: now })
-    .eq("id", bookingId);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-  await (admin as any).rpc("release_slot_for_booking", { p_booking: bookingId });
-
-  return NextResponse.json({ ok: true, status: "cancelled", released: true });
+  // Unreachable for reject/cancel (handled above); keeps the compiler honest.
+  return NextResponse.json({ error: "bad_request" }, { status: 400 });
 }
 
 async function sendApprovalEmail(
@@ -146,6 +163,17 @@ async function sendApprovalEmail(
       .eq("user_id", b.user_id)
       .in("status", ["confirmed", "attended", "completed"]);
 
+    // A full-workshop buyer has more sessions already paid for: say so, and link to
+    // where they pick them.
+    let remainingSessions = 0;
+    let bookRemainingUrl = "";
+    if (b.offering_type === "group" && b.workshop_id) {
+      const st = await continuationStatus(asRpc(admin), b.user_id, b.workshop_id);
+      remainingSessions = st.eligible ? st.total - st.used : 0;
+      const appUrl = process.env.NEXT_PUBLIC_APP_URL || "";
+      bookRemainingUrl = `${appUrl}/ar/workshops/${b.workshop_id}`;
+    }
+
     const { subject, html } = bookingApprovedEmail({
       userName: b.user?.full_name || "صديقنا",
       workshopTitle: offeringTitle(
@@ -156,6 +184,8 @@ async function sendApprovalEmail(
       startsAt: slotStartsAtISO(b.slot.date, b.slot.start_time),
       appUrl: process.env.NEXT_PUBLIC_APP_URL || "",
       isFirst: (count ?? 1) <= 1,
+      remainingSessions,
+      bookRemainingUrl,
     });
     return await sendEmail({ to: email, subject, html });
   } catch (e) {

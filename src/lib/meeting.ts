@@ -15,7 +15,7 @@ export const DEFAULT_MEET_LINK =
   process.env.NEXT_PUBLIC_DEFAULT_MEET_LINK || "https://meet.google.com/kcv-icuc-ovm";
 
 /** How long before the start time the join button appears. */
-export const JOIN_OPENS_MINUTES = 15;
+export const JOIN_OPENS_MINUTES = 0;
 /** How long after the start time it stays up, so a late client still gets in. */
 export const JOIN_CLOSES_MINUTES = 120;
 
@@ -36,8 +36,13 @@ export function joinState(startsAt: string | Date, now: Date = new Date()): Join
   return "open";
 }
 
-/** "قبل الميعاد بربع ساعة" — one sentence, used wherever we promise the link. */
+/** "هيظهر هنا مع ميعاد الجلسة" — one sentence, used wherever we promise the link. */
 export function linkAppearsNote(isAr: boolean): string {
+  if (JOIN_OPENS_MINUTES === 0) {
+    return isAr
+      ? `لينك الجلسة هيظهر هنا مع ميعادها بالظبط، وهيوصلك كمان على الإيميل قبلها بساعة.`
+      : `The join link appears here right when the session starts, we'll also email it to you an hour before.`;
+  }
   return isAr
     ? `لينك الجلسة هيظهر هنا قبل الميعاد بـ${JOIN_OPENS_MINUTES} دقيقة، وهيوصلك كمان على الإيميل.`
     : `The join link appears here ${JOIN_OPENS_MINUTES} minutes before the session, we'll email it to you too.`;

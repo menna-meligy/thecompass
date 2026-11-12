@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { formatISODate } from "@/lib/schedule-dates";
+import ChangeSession from "@/components/booking/ChangeSession";
 
 interface Booking {
   id: string;
@@ -116,6 +117,18 @@ export default function AdminBookingsPage() {
   };
 
   async function act(id: string, action: "confirm" | "cancel" | "attended") {
+    // Cancelling frees the slot and emails the client: never on a stray click.
+    if (
+      action === "cancel" &&
+      !window.confirm(
+        t(
+          "تلغي الحجز ده؟ الموعد هيتفضّى، وهيوصل للعميل إيميل بالإلغاء.",
+          "Cancel this booking? The slot will be freed and the client will be emailed.",
+        ),
+      )
+    ) {
+      return;
+    }
     setBusy(id + action);
     setNotice(null);
     try {
@@ -130,6 +143,14 @@ export default function AdminBookingsPage() {
         return;
       }
       const data = await res.json().catch(() => ({}));
+      if (action === "cancel" && data?.email && data.email.delivered === false) {
+        setNotice(
+          t(
+            "الحجز اتلغى والموعد اتفضّى، بس الإيميل مبعتش للعميل. كلّميه بنفسك.",
+            "Cancelled and the slot is free, but the client was NOT emailed. Tell them yourself.",
+          ),
+        );
+      }
       if (action === "confirm" && data?.email && data.email.delivered === false) {
         setNotice(
           t(
@@ -334,6 +355,16 @@ export default function AdminBookingsPage() {
                     )}
                     {t("أكّد", "Confirm")}
                   </button>
+                )}
+                {(b.state === "confirmed" || b.state === "receipt_to_review" || b.state === "receipt_needs_review") && (
+                  <ChangeSession
+                    bookingId={b.id}
+                    isAr={isAr}
+                    mode="mentor"
+                    startsAt={b.scheduled_at}
+                    clientName={b.user?.full_name || b.user?.email}
+                    onDone={load}
+                  />
                 )}
                 {b.state === "confirmed" && (
                   <button

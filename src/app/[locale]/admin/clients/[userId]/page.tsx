@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getLocale } from "next-intl/server";
 import { createClient } from "@/lib/supabase/server";
@@ -5,13 +6,17 @@ import RoadmapClient from "@/components/roadmap/RoadmapClient";
 import type { AssessmentResult } from "@/lib/compass/types";
 import { DIM_LABELS, ZONE_LABELS } from "@/lib/compass/templates";
 import MentorNotesForm from "@/components/admin/MentorNotesForm";
+import { offeringTitle, isOfferingType } from "@/lib/offerings";
+import { formatISODate, normaliseDate, shortTime } from "@/lib/schedule-dates";
 
 interface PageProps {
   params: Promise<{ userId: string; locale: string }>;
+  searchParams: Promise<{ tab?: string; session?: string }>;
 }
 
-export default async function AdminClientRoadmapPage({ params }: PageProps) {
+export default async function AdminClientRoadmapPage({ params, searchParams }: PageProps) {
   const { userId } = await params;
+  const { tab, session } = await searchParams;
   const locale = await getLocale();
   const supabase = await createClient();
 
@@ -56,14 +61,17 @@ export default async function AdminClientRoadmapPage({ params }: PageProps) {
     thriving: "text-emerald-400",
   };
 
-  // Fetch recent bookings for this client to show in notes section
+  // Fetch recent bookings for this client to show in notes section. Confirmed
+  // (not just attended/completed) so shared documents are visible before the
+  // session happens too — a prep doc is useless if the mentor only sees it
+  // once the session is already marked attended.
   const { data: recentBookings } = await supabase
     .from("bookings")
-    .select("id, session_id, status, created_at, sessions(*, workshops(*))")
+    .select(
+      "id, status, created_at, offering_type, workshop:workshops(title_ar, title_en), slot:availability_slots(date, start_time)"
+    )
     .eq("user_id", userId)
-    // A session the client actually sat is marked 'attended'; 'completed' is the
-    // older spelling. Gating on 'completed' alone hid this whole section.
-    .in("status", ["attended", "completed"])
+    .in("status", ["confirmed", "attended", "completed"])
     .order("created_at", { ascending: false })
     .limit(5);
 
@@ -179,17 +187,24 @@ export default async function AdminClientRoadmapPage({ params }: PageProps) {
 
             <div className="space-y-4">
               {recentBookings.map((booking) => {
-                const workshopTitle = booking.sessions?.workshops
-                  ? (locale === "ar"
-                      ? booking.sessions.workshops.title_ar
-                      : booking.sessions.workshops.title_en)
-                  : (locale === "ar" ? "جلسة فردية" : "General Session");
+                const b = booking as unknown as {
+                  id: string;
+                  offering_type?: string | null;
+                  workshop?: { title_ar: string; title_en: string } | null;
+                  slot?: { date?: string; start_time?: string } | null;
+                };
+                const offeringType = isOfferingType(b.offering_type) ? b.offering_type : "career";
+                const workshopTitle = offeringTitle(offeringType, b.workshop, isAr);
+                const isPastBooking = booking.status === "attended" || booking.status === "completed";
 
-                const sessionDate = booking.sessions?.starts_at
-                  ? new Date(booking.sessions.starts_at).toLocaleDateString(
-                      locale === "ar" ? "ar-EG" : "en-US"
-                    )
-                  : "N/A";
+                const sessionDate = b.slot?.date
+                  ? [
+                      formatISODate(normaliseDate(b.slot.date), isAr),
+                      b.slot?.start_time ? shortTime(b.slot.start_time) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : isAr ? "غير محدد" : "N/A";
 
                 return (
                   <div
@@ -207,14 +222,22 @@ export default async function AdminClientRoadmapPage({ params }: PageProps) {
                       </div>
                     </div>
 
-                    {/* Mentor Notes Form for this booking - Client Component */}
-                    <div className="mt-3">
-                      <MentorNotesForm
-                        bookingId={booking.id}
-                        clientId={userId}
-                        clientName={clientName}
-                        locale={locale as "ar" | "en"}
-                      />
+                    {/* The summary, assignments, notes and files live in the session record. */}
+                    <div className="mt-3 space-y-3">
+                      <Link
+                        href={`/${locale}/admin/clients/${userId}?tab=sessions&session=${booking.id}`}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300 hover:text-amber-200"
+                      >
+                        {isAr ? "افتح ملف الجلسة: الملخص والواجبات والملفات ←" : "Open the session record: summary, assignments, files →"}
+                      </Link>
+                      {isPastBooking && (
+                        <MentorNotesForm
+                          bookingId={booking.id}
+                          clientId={userId}
+                          clientName={clientName}
+                          locale={locale as "ar" | "en"}
+                        />
+                      )}
                     </div>
                   </div>
                 );
@@ -230,6 +253,8 @@ export default async function AdminClientRoadmapPage({ params }: PageProps) {
         locale={locale}
         isAdmin={true}
         clientName={clientName}
+        initialTab={tab === "sessions" ? "sessions" : undefined}
+        focusBookingId={tab === "sessions" ? session ?? null : null}
       />
     </div>
   );

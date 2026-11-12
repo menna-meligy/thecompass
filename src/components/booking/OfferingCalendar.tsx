@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useLocale } from "next-intl";
-import { ChevronLeft, ChevronRight, Clock, Loader2, Users } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Loader2, Users } from "lucide-react";
 import BookingFlow from "@/components/booking/BookingFlow";
 import { createClient } from "@/lib/supabase/client";
 import {
+  formatISODate,
   isoDate,
   isPastDate,
   monthName,
@@ -34,6 +36,8 @@ interface Slot {
   capacity: number;
   booked_count: number;
   seats_left: number;
+  /** Someone already holds this window; shown greyed out, not bookable. */
+  taken?: boolean;
 }
 
 interface Props {
@@ -44,11 +48,20 @@ interface Props {
   isAr: boolean;
   /** Shown above the grid; defaults to a generic "pick a time". */
   heading?: string;
+  /**
+   * Set when the client is booking the next session of a workshop they already
+   * paid for: picking a time books it outright, with no payment step.
+   */
+  continuation?: { workshopId: string; sessionNumber: number; sessionTotal: number; remainingAfter: number };
+  /** A free session was just booked: refresh whatever counts their sessions, right away. */
+  onBooked?: () => void;
+  /** The client left the confirmation (to book the next one, or to finish). */
+  onContinued?: () => void;
 }
 
 const REFRESH_MS = 10_000;
 
-export default function OfferingCalendar({ offering, title, price, isAr, heading }: Props) {
+export default function OfferingCalendar({ offering, title, price, isAr, heading, continuation, onBooked, onContinued }: Props) {
   const locale = useLocale();
   const router = useRouter();
   const pathname = usePathname();
@@ -61,6 +74,14 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
   const [selectedSlot, setSelectedSlot] = useState<Slot | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [continuing, setContinuing] = useState(false);
+  const [continued, setContinued] = useState<{
+    number: number;
+    total: number;
+    remaining: number;
+    emailed: boolean;
+  } | null>(null);
+  const [continueError, setContinueError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -83,6 +104,18 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
     setLoading(true);
     load();
   }, [load]);
+
+  // Open on the first month that actually has a time, not an empty current month
+  // when everything left is next month: nobody should have to hunt for availability.
+  const jumped = useRef(false);
+  useEffect(() => {
+    if (jumped.current || slots.length === 0) return;
+    jumped.current = true;
+    const first = slots.filter((s) => !s.taken).map((s) => normaliseDate(s.date)).sort()[0] ?? normaliseDate(slots[0].date);
+    const [y, m] = first.split("-").map(Number);
+    const now = new Date();
+    if (y !== now.getFullYear() || m - 1 !== now.getMonth()) setCursor(new Date(y, m - 1, 1));
+  }, [slots]);
 
   // Live sync: react to any slot change, and poll as a fallback for when the
   // realtime socket isn't available.
@@ -113,6 +146,9 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const leadingBlanks = new Date(year, month, 1).getDay();
 
+  // Everything on the day, taken windows included, so a held time reads as
+  // "Taken" instead of vanishing. Counts and the first-month jump use free ones.
+  const freeSlots = slots.filter((s) => !s.taken);
   const byDate = new Map<string, Slot[]>();
   for (const s of slots) {
     const key = normaliseDate(s.date);
@@ -120,10 +156,23 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
     byDate.get(key)!.push(s);
   }
 
-  function dayState(dateStr: string): "past" | "blocked" | "available" | "empty" {
+  // When this month has nothing left, say where the next time is instead of
+  // leaving a client to hunt through empty months with the arrow.
+  const monthKey = `${year}-${String(month + 1).padStart(2, "0")}`;
+  const monthHasTimes = freeSlots.some((s) => normaliseDate(s.date).startsWith(monthKey));
+  const nextTimeDate = monthHasTimes
+    ? null
+    : freeSlots
+        .map((s) => normaliseDate(s.date))
+        .filter((d) => d > `${monthKey}-31`)
+        .sort()[0] ?? null;
+
+  function dayState(dateStr: string): "past" | "blocked" | "available" | "full" | "empty" {
     if (isPastDate(dateStr)) return "past";
     if (blockedDates.has(dateStr)) return "blocked";
-    return (byDate.get(dateStr)?.length ?? 0) > 0 ? "available" : "empty";
+    const day = byDate.get(dateStr) ?? [];
+    if (day.some((s) => !s.taken)) return "available";
+    return day.length > 0 ? "full" : "empty";
   }
 
   function chooseSlot(slot: Slot) {
@@ -132,6 +181,154 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
       return;
     }
     setSelectedSlot(slot);
+  }
+
+  async function bookContinuation() {
+    if (!selectedSlot || !continuation) return;
+    setContinuing(true);
+    setContinueError(null);
+    try {
+      const res = await fetch("/api/bookings/continue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slotId: selectedSlot.id,
+          workshopId: continuation.workshopId,
+          locale: isAr ? "ar" : "en",
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setContinued({
+          number: data.session_number,
+          total: data.session_total,
+          remaining: data.remaining,
+          emailed: !!data.email_sent,
+        });
+        onBooked?.();
+      } else {
+        setContinueError(
+          data.message || (isAr ? "مقدرناش نكمل الحجز. حاول تاني." : "Could not complete the booking. Please try again."),
+        );
+        load();
+      }
+    } catch {
+      setContinueError(isAr ? "تعذر الاتصال بالخادم، تحقق من اتصالك" : "Could not connect, check your connection");
+    } finally {
+      setContinuing(false);
+    }
+  }
+
+  // ── Continuation: confirm the time, nothing to pay ───────────────────────
+  if (selectedSlot && userId && continuation) {
+    const when = `${formatISODate(selectedSlot.date, isAr)} · ${selectedSlot.start_time} - ${selectedSlot.end_time}`;
+    return (
+      <div
+        className="bg-[rgba(13,21,38,0.7)] border border-[rgba(245,158,11,0.12)] rounded-xl p-6 space-y-4"
+        style={{ textAlign: isAr ? "right" : "left", direction: isAr ? "rtl" : "ltr" }}
+        data-testid="continuation-card"
+      >
+        {continued ? (
+          <>
+            <div className="flex items-center gap-2 text-emerald-300">
+              <CheckCircle2 className="w-5 h-5" />
+              <h4 className="font-bold text-white" data-testid="continuation-confirmed">
+                {isAr
+                  ? `الجلسة ${continued.number} من ${continued.total} اتأكدت`
+                  : `Session ${continued.number} of ${continued.total} is confirmed`}
+              </h4>
+            </div>
+            <p className="text-white text-sm font-semibold">{when}</p>
+            <p className="text-white/65 text-sm">
+              {continued.emailed
+                ? isAr
+                  ? "بعتنالك تأكيد على الإيميل، وهنفكرك قبلها بساعة."
+                  : "We've emailed you a confirmation and will remind you an hour before."
+                : isAr
+                  ? "الحجز اتحفظ، وهنفكرك قبل الجلسة بساعة."
+                  : "It's saved, and we'll remind you an hour before."}
+            </p>
+            {continued.remaining > 0 ? (
+              <p className="text-emerald-200 text-sm">
+                {isAr
+                  ? `فاضلك ${continued.remaining} ${continued.remaining === 1 ? "جلسة" : "جلسات"} من غير دفع.`
+                  : `You have ${continued.remaining} more session${continued.remaining === 1 ? "" : "s"} to book, no payment needed.`}
+              </p>
+            ) : (
+              <p className="text-emerald-200 text-sm">
+                {isAr ? "حجزت كل جلسات الورشة ✓" : "You've booked every session of the workshop ✓"}
+              </p>
+            )}
+            <div className="flex gap-2 flex-wrap">
+              {continued.remaining > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    // Refresh first: the time just booked must not look free for a moment.
+                    await load();
+                    setSelectedDate(null);
+                    setContinued(null);
+                    setSelectedSlot(null);
+                    onContinued?.();
+                  }}
+                  className="px-4 py-2 rounded-lg bg-amber-500 text-slate-900 font-bold"
+                >
+                  {isAr ? `احجز الجلسة ${continued.number + 1}` : `Book session ${continued.number + 1}`}
+                </button>
+              )}
+              <Link
+                href={`/${locale}/dashboard/bookings`}
+                onClick={() => onContinued?.()}
+                className="px-4 py-2 rounded-lg border border-white/20 text-white/80"
+              >
+                {isAr ? "شوف حجوزاتي" : "View my bookings"}
+              </Link>
+            </div>
+          </>
+        ) : (
+          <>
+            <h4 className="text-white font-bold">
+              {isAr
+                ? `الجلسة ${continuation.sessionNumber} من ${continuation.sessionTotal}`
+                : `Session ${continuation.sessionNumber} of ${continuation.sessionTotal}`}
+            </h4>
+            <p className="text-white/80 text-sm">{when}</p>
+            <p className="text-emerald-200/80 text-xs">
+              {isAr
+                ? "دي من الورشة اللي دفعت ثمنها، فمفيش دفع ولا إيصال. هتتأكد على طول."
+                : "This is part of the workshop you've already paid for: no payment or receipt. It's confirmed straight away."}
+            </p>
+            {continueError && (
+              <p role="alert" className="text-red-300 text-sm bg-red-500/10 rounded-lg px-3 py-2">
+                {continueError}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={bookContinuation}
+                disabled={continuing}
+                className="px-4 py-2 rounded-lg bg-amber-500 text-slate-900 font-bold disabled:opacity-50"
+              >
+                {continuing ? (isAr ? "بنحجز..." : "Booking...") : isAr ? "أكّد الحجز" : "Confirm booking"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSlot(null);
+                  setContinueError(null);
+                  load();
+                }}
+                disabled={continuing}
+                className="px-4 py-2 rounded-lg border border-white/20 text-white/70"
+              >
+                {isAr ? "رجوع" : "Back"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
   }
 
   // ── Payment + receipt, identical for every offering ──────────────────────
@@ -203,6 +400,29 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
         </button>
       </div>
 
+      {nextTimeDate && (
+        <div
+          role="status"
+          data-testid="next-available"
+          className="mb-5 flex items-center justify-between gap-3 flex-wrap rounded-lg bg-amber-500/10 border border-amber-400/30 px-3 py-2.5"
+        >
+          <span className="text-sm text-amber-100">
+            {isAr ? "مفيش مواعيد فاضلة الشهر ده." : "No times left this month."}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const [y, m] = nextTimeDate.split("-").map(Number);
+              setCursor(new Date(y, m - 1, 1));
+              setSelectedDate(nextTimeDate);
+            }}
+            className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-900 text-sm font-bold"
+          >
+            {isAr ? `أقرب موعد: ${formatISODate(nextTimeDate, true)} ←` : `Next available: ${formatISODate(nextTimeDate, false)} →`}
+          </button>
+        </div>
+      )}
+
       {/* Legend */}
       <div className="mb-6 flex flex-wrap gap-4 text-sm">
         <span className="flex items-center gap-2">
@@ -212,6 +432,10 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
         <span className="flex items-center gap-2">
           <span className="w-3 h-3 rounded-full bg-red-500" />
           <span className="text-white/70">{isAr ? "مقفول" : "Closed"}</span>
+        </span>
+        <span className="flex items-center gap-2">
+          <span className="w-3 h-3 rounded-full bg-amber-400" />
+          <span className="text-white/70">{isAr ? "محجوز" : "Taken"}</span>
         </span>
         <span className="flex items-center gap-2">
           <span className="w-3 h-3 rounded-full bg-white/20" />
@@ -237,18 +461,22 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
           const dateStr = isoDate(year, month, day);
           const state = dayState(dateStr);
           const isSelected = selectedDate === dateStr;
-          const count = byDate.get(dateStr)?.length ?? 0;
+          const count = (byDate.get(dateStr) ?? []).filter((s) => !s.taken).length;
 
           return (
             <button
               key={day}
               type="button"
+              data-date={dateStr}
+              data-state={state}
               onClick={() => state === "available" && setSelectedDate(dateStr)}
               disabled={state !== "available"}
               title={
                 state === "blocked"
                   ? isAr ? "اليوم ده مقفول" : "This day is closed"
-                  : count > 0
+                  : state === "full"
+                    ? isAr ? "كل مواعيد اليوم ده اتحجزت" : "Every time this day is taken"
+                    : count > 0
                     ? `${count} ${isAr ? "موعد" : "times"}`
                     : ""
               }
@@ -259,7 +487,9 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
                     ? "bg-green-500/20 border border-green-500/40 text-green-300 hover:bg-green-500/30 cursor-pointer"
                     : state === "blocked"
                       ? "bg-red-500/15 border border-red-500/30 text-red-300/70 cursor-not-allowed"
-                      : state === "past"
+                      : state === "full"
+                        ? "bg-amber-500/10 border border-amber-500/30 text-amber-200/70 cursor-not-allowed"
+                        : state === "past"
                         ? "bg-white/[0.03] border border-white/5 text-white/20 cursor-not-allowed"
                         : "bg-white/5 border border-white/10 text-white/35 cursor-not-allowed"
               }`}
@@ -289,9 +519,16 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
                 <button
                   key={slot.id}
                   type="button"
-                  onClick={() => chooseSlot(slot)}
-                  disabled={!authChecked}
-                  className="w-full text-start p-3 rounded-lg bg-green-500/10 border border-green-500/30 hover:bg-green-500/20 transition text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                  data-testid="slot-time"
+                  data-slot-id={slot.id}
+                  data-taken={slot.taken ? "true" : undefined}
+                  onClick={() => !slot.taken && chooseSlot(slot)}
+                  disabled={!authChecked || !!slot.taken}
+                  className={`w-full text-start p-3 rounded-lg border transition text-white disabled:cursor-not-allowed ${
+                    slot.taken
+                      ? "bg-white/[0.03] border-white/10 opacity-60"
+                      : "bg-green-500/10 border-green-500/30 hover:bg-green-500/20 disabled:opacity-50"
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-3">
                     <span className="flex items-center gap-2">
@@ -305,15 +542,22 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
                       </span>
                     </span>
                     <span className="flex items-center gap-3">
-                      {slot.capacity > 1 && (
+                      {slot.taken && (
+                        <span className="text-amber-300/80 text-sm font-bold">
+                          {isAr ? "محجوز" : "Taken"}
+                        </span>
+                      )}
+                      {!slot.taken && slot.capacity > 1 && (
                         <span className="flex items-center gap-1 text-white/50 text-xs">
                           <Users className="w-3.5 h-3.5" />
                           {slot.seats_left} {isAr ? "مكان" : "left"}
                         </span>
                       )}
-                      <span className="text-green-400 text-sm font-bold">
-                        {price.toLocaleString()} {isAr ? "ج.م" : "EGP"}
-                      </span>
+                      {!slot.taken && (
+                        <span className="text-green-400 text-sm font-bold">
+                          {price.toLocaleString()} {isAr ? "ج.م" : "EGP"}
+                        </span>
+                      )}
                     </span>
                   </div>
                 </button>
@@ -323,7 +567,7 @@ export default function OfferingCalendar({ offering, title, price, isAr, heading
         </div>
       )}
 
-      {slots.length === 0 && (
+      {freeSlots.length === 0 && (
         <p className="text-white/35 text-sm text-center mt-6">
           {isAr
             ? "مفيش مواعيد متاحة حالياً، تابعنا قريباً."

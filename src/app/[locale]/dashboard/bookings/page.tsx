@@ -1,9 +1,12 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { getTranslations, getLocale } from "next-intl/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { formatCurrency } from "@/lib/utils";
-import { offeringTitle, isOfferingType } from "@/lib/offerings";
+import { offeringTitle, isOfferingType, offeringKey } from "@/lib/offerings";
+import { CLIENT_CHANGE_LIMIT } from "@/lib/change-rules";
+import { asRpc } from "@/lib/booking-changes";
+import { continuationStatus, type ContinuationStatus } from "@/lib/continuation";
 import { formatISODate, normaliseDate, shortTime, slotStartsAtISO } from "@/lib/schedule-dates";
 import type { Booking } from "@/types/index";
 import {
@@ -23,6 +26,8 @@ const MentorNotesDisplay = dynamic(
   () => import("@/components/dashboard/MentorNotesDisplay")
 );
 const SessionJoin = dynamic(() => import("@/components/dashboard/SessionJoin"));
+const ChangeSession = dynamic(() => import("@/components/booking/ChangeSession"));
+const WorkshopProgress = dynamic(() => import("@/components/booking/WorkshopProgress"));
 
 const STATUS_STYLES: Record<string, { bg: string; color: string; border: string; label: string; labelAr: string }> = {
   pending:   { bg: "rgba(245,158,11,0.12)",  color: "#F59E0B", border: "rgba(245,158,11,0.35)",  label: "Pending",   labelAr: "قيد الانتظار" },
@@ -48,6 +53,11 @@ export default async function BookingsPage() {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect(`/${locale}/auth`);
 
+  // How many edits/cancellations they have left. Service role: the log is not readable from the browser.
+  const db = asRpc(await createAdminClient());
+  const { data: changesUsed } = await db.rpc("client_changes_used", { p_user: user.id });
+  const changesLeft = Math.max(0, CLIENT_CHANGE_LIMIT - Number(changesUsed ?? 0));
+
   const { data: bookings } = await supabase
     .from("bookings")
     .select(
@@ -69,6 +79,20 @@ export default async function BookingsPage() {
   });
 
   const isAr = locale === "ar";
+  const workshopIdOf = (x: unknown) => (x as { workshop?: { id?: string } | null }).workshop?.id;
+
+  // Where they stand in each workshop they bought in full ("2 of 4 booked").
+  const bundleWorkshops = [
+    ...new Set(
+      rows
+        .filter((r) => (r as unknown as { offering_type?: string }).offering_type === "group" && workshopIdOf(r))
+        .map((r) => workshopIdOf(r) as string),
+    ),
+  ];
+  const bundles = new Map<string, ContinuationStatus>();
+  await Promise.all(
+    bundleWorkshops.map(async (wid) => bundles.set(wid, await continuationStatus(db, user.id, wid))),
+  );
 
   // The same bookings, shaped for the calendar / countdown / history board.
   const mySessions: MySession[] = rows.map((booking) => {
@@ -244,6 +268,9 @@ export default async function BookingsPage() {
               // the older spelling. Either means the session happened, so the
               // reflection + notes section belongs here.
               const isPastBooking = booking.status === "attended" || booking.status === "completed";
+              const bundle = offeringType === "group" && workshopIdOf(booking) ? bundles.get(workshopIdOf(booking) as string) : undefined;
+              const inBundle = bundle?.sessions.find((x) => x.booking_id === booking.id);
+              const isBundleParent = offeringType === "group" && !(booking as unknown as { is_continuation?: boolean }).is_continuation;
               const sessionStartsAt =
                 b.slot?.date && b.slot?.start_time ? slotStartsAtISO(b.slot.date, b.slot.start_time) : null;
               // Notes are stored one per booking; show the client which session
@@ -273,6 +300,14 @@ export default async function BookingsPage() {
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <p style={{ fontWeight: 800, color: "white", fontSize: "0.975rem", marginBottom: "4px", lineHeight: 1.3 }}>
                           {workshopTitle || (isAr ? "جلسة فردية" : "General Session")}
+                          {inBundle && bundle && (
+                            <span
+                              data-testid="session-number"
+                              style={{ marginInlineStart: "8px", fontSize: "0.7rem", fontWeight: 800, padding: "2px 8px", borderRadius: "999px", background: "rgba(245,158,11,0.15)", color: "#FCD34D" }}
+                            >
+                              {isAr ? `الجلسة ${inBundle.number} من ${bundle.total}` : `Session ${inBundle.number} of ${bundle.total}`}
+                            </span>
+                          )}
                         </p>
 
                         {/* Date + time */}
@@ -359,6 +394,39 @@ export default async function BookingsPage() {
                       </>
                     )}
 
+                    {/* Workshop bundle: where they stand, and a way to book the rest free */}
+                    {bundle && bundle.total > 1 && (bundle.eligible || bundle.bundle_complete || inBundle) && (booking.status === "confirmed" || isPastBooking) && (
+                      <div style={{ marginTop: "12px", padding: "12px 14px", borderRadius: "10px", background: "rgba(34,197,94,0.06)", border: "1px solid rgba(34,197,94,0.2)" }} data-testid="bundle-progress">
+                        <WorkshopProgress total={bundle.total} sessions={bundle.sessions} isAr={isAr} compact />
+                        {bundle.eligible && (
+                          <Link
+                            href={`/${locale}/workshops/${workshopIdOf(booking)}`}
+                            style={{ display: "inline-block", marginTop: "10px", padding: "8px 14px", borderRadius: "8px", background: "#F59E0B", color: "#0f172a", fontWeight: 800, fontSize: "0.8rem" }}
+                          >
+                            {isAr ? `احجز باقي جلساتك (${bundle.total - bundle.used})` : `Book your remaining sessions (${bundle.total - bundle.used})`}
+                          </Link>
+                        )}
+                      </div>
+                    )}
+
+                    {(booking.status === "confirmed" ||
+                      (booking.status === "pending" && booking.payment?.status === "pending_verification")) &&
+                      sessionStartsAt &&
+                      new Date(sessionStartsAt).getTime() > Date.now() && (
+                        <div style={{ marginTop: "12px" }}>
+                          <ChangeSession
+                            bookingId={booking.id}
+                            isAr={isAr}
+                            mode="client"
+                            offeringKey={offeringKey(offeringType, (b.workshop as { id: string } | null)?.id)}
+                            startsAt={sessionStartsAt}
+                            remaining={changesLeft}
+                            limit={CLIENT_CHANGE_LIMIT}
+                            canCancel={!isBundleParent}
+                          />
+                        </div>
+                      )}
+
                     {/* Divider */}
                     <div style={{ height: "1px", background: "rgba(255,255,255,0.06)", margin: "12px 0" }} />
 
@@ -395,6 +463,19 @@ export default async function BookingsPage() {
                       )}
                     </div>
                   </div>
+
+                  {/* Summary, assignments, notes and files for this session live in the roadmap. */}
+                  {(booking.status === "confirmed" || isPastBooking) && (
+                    <Link
+                      href={`/${locale}/dashboard/roadmap?tab=sessions&session=${booking.id}`}
+                      data-testid="open-record"
+                      className="flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-bold"
+                      style={{ background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.25)", color: "#FCD34D" }}
+                    >
+                      <span>{isAr ? "ملف الجلسة: الملخص والواجبات وملاحظاتك وملفاتك" : "Session file: summary, assignments, your notes and files"}</span>
+                      <ArrowRight className="h-4 w-4 rtl:rotate-180" />
+                    </Link>
+                  )}
 
                   {/* Reflection and notes section for completed bookings */}
                   {isPastBooking && (

@@ -58,3 +58,6 @@ safar-design/
 Mishwar-Build-Prompt.md
 *.pptx
 *.docx
+
+# UI test harness output
+/tests/e2e/.out

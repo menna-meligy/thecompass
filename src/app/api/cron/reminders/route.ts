@@ -2,8 +2,8 @@
  * Pre-session reminder cron.
  *
  * Runs on a schedule (see vercel.json) and, for every CONFIRMED booking:
- *   • sends a "your session is tomorrow" email  (≤ 24h out, > 30m out)
- *   • sends a "starts in ~30 min" email          (≤ 30m out, still upcoming)
+ *   • sends a "your session is tomorrow" email  (≤ 24h out, > 1h out)
+ *   • sends a "starts in ~1 hour" email          (≤ 1h out, still upcoming)
  * Each reminder is sent at most once (tracked on the booking row), and the
  * windows are "catch-up" style so a missed run is recovered on the next tick.
  *
@@ -13,7 +13,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { sendEmail } from "@/lib/email/resend";
-import { reminder1DayEmail, reminder30MinEmail } from "@/lib/email/templates";
+import { reminder1DayEmail, reminder1HourEmail } from "@/lib/email/templates";
 import { logError } from "@/lib/observability/logger";
 import { offeringTitle, isOfferingType } from "@/lib/offerings";
 import { meetingLink } from "@/lib/meeting";
@@ -29,7 +29,7 @@ interface BookingRow {
   id: string;
   status: string;
   reminder_1d_sent_at: string | null;
-  reminder_30m_sent_at: string | null;
+  reminder_1h_sent_at: string | null;
   offering_type: string | null;
   google_meet_link: string | null;
   user: { email: string | null; full_name: string | null } | null;
@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "";
   const now = Date.now();
-  const summary = { considered: 0, sent1d: 0, sent30m: 0, skippedNoEmail: 0, failed: 0 };
+  const summary = { considered: 0, sent1d: 0, sent1h: 0, skippedNoEmail: 0, failed: 0 };
 
   try {
     const supabase = await createAdminClient();
@@ -66,7 +66,7 @@ export async function GET(req: NextRequest) {
     })
       .from("bookings")
       .select(
-        "id, status, offering_type, google_meet_link, reminder_1d_sent_at, reminder_30m_sent_at, user:profiles(email, full_name), workshop:workshops(title_ar, title_en), slot:availability_slots(date, start_time)"
+        "id, status, offering_type, google_meet_link, reminder_1d_sent_at, reminder_1h_sent_at, user:profiles(email, full_name), workshop:workshops(title_ar, title_en), slot:availability_slots(date, start_time)"
       )
       .eq("status", "confirmed");
 
@@ -74,7 +74,7 @@ export async function GET(req: NextRequest) {
       const detail = JSON.stringify(error);
       // If the reminder columns aren't there yet, the migration hasn't been run
       // on this database — degrade quietly instead of erroring every tick.
-      if (detail.includes("reminder_1d_sent_at") || detail.includes("reminder_30m_sent_at") || detail.includes("42703")) {
+      if (detail.includes("reminder_1d_sent_at") || detail.includes("reminder_1h_sent_at") || detail.includes("42703")) {
         return NextResponse.json({ ok: true, note: "reminders_migration_pending", ...summary });
       }
       logError(new Error("Failed to query bookings for reminders"), {
@@ -104,10 +104,10 @@ export async function GET(req: NextRequest) {
       // Always resolve to a real room: a reminder without a door is useless.
       const link = meetingLink(b.google_meet_link);
 
-      const due1d = !b.reminder_1d_sent_at && ms <= DAY && ms > 30 * MIN;
-      const due30m = !b.reminder_30m_sent_at && ms <= 35 * MIN && ms > 0;
+      const due1d = !b.reminder_1d_sent_at && ms <= DAY && ms > 70 * MIN;
+      const due1h = !b.reminder_1h_sent_at && ms <= 70 * MIN && ms > 0;
 
-      if (!due1d && !due30m) continue;
+      if (!due1d && !due1h) continue;
       if (!email) {
         summary.skippedNoEmail++;
         continue;
@@ -115,12 +115,12 @@ export async function GET(req: NextRequest) {
 
       const data_ = { userName: name, workshopTitle: title, startsAt: startsAtISO, locationOrLink: link, appUrl };
 
-      if (due30m) {
-        const { subject, html } = reminder30MinEmail(data_);
+      if (due1h) {
+        const { subject, html } = reminder1HourEmail(data_);
         const res = await sendEmail({ to: email, subject, html });
         if (res.delivered) {
-          await markSent(supabase, b.id, "reminder_30m_sent_at");
-          summary.sent30m++;
+          await markSent(supabase, b.id, "reminder_1h_sent_at");
+          summary.sent1h++;
         } else if (!res.ok) {
           summary.failed++;
         }
@@ -143,7 +143,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-async function markSent(supabase: unknown, bookingId: string, column: "reminder_1d_sent_at" | "reminder_30m_sent_at") {
+async function markSent(supabase: unknown, bookingId: string, column: "reminder_1d_sent_at" | "reminder_1h_sent_at") {
   await (supabase as {
     from: (t: string) => { update: (v: Record<string, string>) => { eq: (c: string, v: string) => Promise<unknown> } };
   })

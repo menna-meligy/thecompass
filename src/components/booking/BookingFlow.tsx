@@ -4,7 +4,6 @@ import { useState, useRef, useEffect } from "react";
 import { useTranslations, useLocale } from "next-intl";
 import { Check, Copy, ExternalLink, Upload, Loader2, X, Calendar, Clock, MapPin, ChevronLeft, CreditCard, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
-import { ocrReceipt, parseReceipt } from "@/lib/payments/receipt";
 import { offeringNoun, parseOfferingKey } from "@/lib/offerings";
 import { createClient } from "@/lib/supabase/client";
 import Link from "next/link";
@@ -220,7 +219,7 @@ export default function BookingFlow({
       setVerifyErrors(["upload_failed"]);
       return;
     }
-    if (f.size > 5 * 1024 * 1024) {
+    if (f.size > 4 * 1024 * 1024) {
       setVerifyStatus("fail");
       setVerifyErrors(["upload_failed"]);
       return;
@@ -248,39 +247,18 @@ export default function BookingFlow({
     setVerifyStatus("idle");
 
     try {
-      // Try uploading to storage (non-fatal)
-      let publicUrl = "";
-      try {
-        const path = `payments/${bookingId}-${proofFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-        const { error: uploadErr } = await supabase.storage.from("payment-proofs").upload(path, proofFile);
-        if (!uploadErr) {
-          // proof_url is saved server-side in verify-screenshot (RLS blocks user updates).
-          publicUrl = supabase.storage.from("payment-proofs").getPublicUrl(path).data.publicUrl;
-        }
-      } catch {
-        // Storage unavailable — continue without stored URL, admin reviews manually
-      }
-
-      // OCR the receipt in the browser and extract amount / date / reference.
-      let ocr: { amount: number | null; date: Date | null; reference: string | null } = {
-        amount: null, date: null, reference: null,
-      };
-      try {
-        ocr = parseReceipt(await ocrReceipt(proofFile));
-      } catch {
-        // OCR failed → server sees missing values and returns "unreadable".
-      }
-      setOcrAmount(ocr.amount);
-
+      // Send the image straight to the server. It stores the file and holds the
+      // slot; the coach approves or rejects it. No in-browser OCR: it downloads a
+      // language file from a third party and could hang the upload forever.
       const form = new FormData();
       form.append("file", proofFile);
       form.append("booking_id", bookingId);
-      if (publicUrl) form.append("proof_url", publicUrl);
-      if (ocr.amount != null) form.append("ocr_amount", String(ocr.amount));
-      if (ocr.date) form.append("ocr_date", ocr.date.toISOString());
-      if (ocr.reference) form.append("ocr_reference", ocr.reference);
 
-      const res = await fetch("/api/payments/verify-screenshot", { method: "POST", body: form });
+      const res = await fetch("/api/payments/verify-screenshot", {
+        method: "POST",
+        body: form,
+        signal: AbortSignal.timeout(60_000),
+      });
       const result = await res.json();
 
       if (result.verified) {
@@ -529,7 +507,7 @@ export default function BookingFlow({
             <>
               <Upload className="h-8 w-8 mx-auto mb-3" style={{ color: "rgba(148,163,184,0.4)" }} />
               <p style={{ color: "rgba(255,255,255,0.4)", fontSize: "0.85rem" }}>{isAr ? "اسحب الصورة أو انقر لاختيارها" : "Drag image here or click to choose"}</p>
-              <p style={{ color: "rgba(255,255,255,0.2)", fontSize: "0.72rem", marginTop: "4px" }}>PNG, JPG, {isAr ? "أقل من 5MB: صورة واضحة من اليوم" : "under 5MB: clear screenshot from today"}</p>
+              <p style={{ color: "rgba(255,255,255,0.2)", fontSize: "0.72rem", marginTop: "4px" }}>PNG, JPG, {isAr ? "أقل من 4MB: صورة واضحة من اليوم" : "under 4MB: clear screenshot from today"}</p>
             </>
           )}
         </div>

@@ -7,6 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "vitest run",
+    "test:ui": "node tests/e2e/run.mjs",
     "test:unit": "vitest run tests/notes/operations.unit.test.ts",
     "test:integration": "vitest run tests/api/notes.integration.test.ts",
     "test:performance": "vitest run tests/performance/notes.performance.test.ts",
@@ -47,6 +49,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.11",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",

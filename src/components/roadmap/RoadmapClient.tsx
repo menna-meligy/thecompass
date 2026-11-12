@@ -5,6 +5,7 @@ import { StickyNote } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import HorizontalRoadmap from "./HorizontalRoadmap";
 import type { SessionMilestone } from "./HorizontalRoadmap";
+import SessionRecords from "@/components/sessions/SessionRecords";
 import KanbanBoard from "./KanbanBoard";
 
 export type Status = "todo" | "in_progress" | "done";
@@ -53,11 +54,13 @@ interface Props {
   isAdmin?: boolean;
   targetUserId?: string;
   clientName?: string;
-  /** Open straight onto a tab — the dashboard links in with ?tab=mentor. */
-  initialTab?: "mentee" | "mentor";
+  /** Open straight onto a tab — the dashboard links in with ?tab=mentor, emails with ?tab=sessions. */
+  initialTab?: "mentee" | "mentor" | "sessions";
+  /** Sessions tab: open this session's card (an email links to one). */
+  focusBookingId?: string | null;
 }
 
-export default function RoadmapClient({ userId, locale, isAdmin = false, targetUserId, clientName, initialTab }: Props) {
+export default function RoadmapClient({ userId, locale, isAdmin = false, targetUserId, clientName, initialTab, focusBookingId }: Props) {
   const isAr = locale === "ar";
   const regTitle = isAr ? "انضميت للبوصلة" : "Joined The Compass";
 
@@ -71,7 +74,7 @@ export default function RoadmapClient({ userId, locale, isAdmin = false, targetU
   const [sessionMilestones, setSessionMilestones] = useState<SessionMilestone[]>([]);
 
   const [ready, setReady] = useState(false);
-  const [activeTab, setActiveTab] = useState<"mentee" | "mentor">(initialTab ?? "mentee");
+  const [activeTab, setActiveTab] = useState<"mentee" | "mentor" | "sessions">(initialTab ?? "mentee");
   // A failed write used to only reach the console: the card stayed on screen and
   // the mentor walked away believing the note was saved.
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -247,6 +250,9 @@ export default function RoadmapClient({ userId, locale, isAdmin = false, targetU
   const tab1Label = isAdmin
     ? (isAr ? "أهداف العميل" : "Client's Goals")
     : (isAr ? "أهدافي" : "My Goals");
+  const tabSessionsLabel = isAdmin
+    ? (isAr ? "جلسات العميل" : "Client's Sessions")
+    : (isAr ? "جلساتي" : "My Sessions");
   const tab2Label = isAdmin
     ? (isAr ? "ملاحظات (المنتور)" : "Notes (Mentor)")
     : (isAr ? "ملاحظات المنتور" : "Mentor Notes");
@@ -310,6 +316,7 @@ export default function RoadmapClient({ userId, locale, isAdmin = false, targetU
         <div className="flex gap-0 mb-6" style={{ borderBottom: "1px solid rgba(245,158,11,0.12)" }}>
           {([
             { key: "mentee" as const, label: tab1Label, count: 0 },
+            { key: "sessions" as const, label: tabSessionsLabel, count: 0 },
             { key: "mentor" as const, label: tab2Label, count: mentorTasks.length },
           ]).map((tab) => (
             <button
@@ -355,6 +362,16 @@ export default function RoadmapClient({ userId, locale, isAdmin = false, targetU
             readOnly={isAdmin}
             trackLabel={isAdmin ? (isAr ? "أهداف العميل" : "Client's Goals") : (isAr ? "أهدافي" : "My Goals")}
             trackColor="#F59E0B"
+          />
+        )}
+
+        {activeTab === "sessions" && (
+          <SessionRecords
+            viewer={isAdmin ? "mentor" : "mentee"}
+            targetUserId={isAdmin ? targetUserId : undefined}
+            clientName={clientName}
+            focusBookingId={focusBookingId}
+            isAr={isAr}
           />
         )}
 

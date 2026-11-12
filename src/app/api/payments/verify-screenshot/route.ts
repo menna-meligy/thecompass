@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { validateReceipt, type ParsedReceipt } from "@/lib/payments/receipt";
+import { sendEmail } from "@/lib/email/resend";
+import { bookingReceivedEmail } from "@/lib/email/templates";
+import { offeringTitle, isOfferingType } from "@/lib/offerings";
+import { slotStartsAtISO } from "@/lib/schedule-dates";
 
 export const runtime = "nodejs";
 
@@ -86,7 +90,10 @@ export async function POST(req: NextRequest) {
       date: ocrDate ? new Date(ocrDate) : null,
       reference: ocrReference,
     };
-    const errors = validateReceipt(parsed, { expectedAmount, now: new Date(), maxAgeDays: 0 });
+    // The browser no longer OCRs the image, so usually there is nothing to check
+    // and the coach decides. Only validate when values were actually sent.
+    const hasOcr = ocrAmount != null || !!ocrDate || !!ocrReference;
+    const errors = hasOcr ? validateReceipt(parsed, { expectedAmount, now: new Date(), maxAgeDays: 0 }) : [];
 
     if (parsed.reference) {
       const { data: dup } = await admin
@@ -100,7 +107,7 @@ export async function POST(req: NextRequest) {
       if (dup) errors.push("duplicate_reference");
     }
 
-    const passed = errors.length === 0;
+    const passed = hasOcr && errors.length === 0;
     const hasFraudSignal = errors.some((e) => FRAUD_SIGNALS.has(e));
 
     // ── Keep the image, whatever the checks concluded ──────────────────────
@@ -174,11 +181,16 @@ export async function POST(req: NextRequest) {
         receipt_validation_status: passed ? "auto_verified" : "needs_review",
         receipt_ocr_amount: parsed.amount,
         receipt_ocr_reference: parsed.reference,
-        receipt_validation_errors: passed ? null : errors,
+        receipt_validation_errors: passed || errors.length === 0 ? null : errors,
         receipt_attempts: (payment.receipt_attempts ?? 0) + 1,
         receipt_last_attempt_at: new Date().toISOString(),
       })
       .eq("id", payment.id);
+
+    // Tell the client we have it, once. A re-upload must not send a second one.
+    if (!hasFraudSignal && !(payment.receipt_attempts > 0)) {
+      await sendReceivedEmail(admin, bookingId, user.email ?? null);
+    }
 
     if (passed) {
       return NextResponse.json({ verified: true, reference: parsed.reference, reserved: reservation });
@@ -197,5 +209,29 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     console.error("verify-screenshot error:", err);
     return NextResponse.json({ verified: false, error: "fail" });
+  }
+}
+
+/** "We got your booking" mail. Never fatal: the receipt is already saved. */
+async function sendReceivedEmail(admin: any, bookingId: string, email: string | null) {
+  try {
+    if (!email) return;
+    const { data: b } = await admin
+      .from("bookings")
+      .select(
+        "offering_type, user:profiles(full_name), workshop:workshops(title_ar, title_en), slot:availability_slots(date, start_time)",
+      )
+      .eq("id", bookingId)
+      .maybeSingle();
+    if (!b?.slot?.date || !b?.slot?.start_time) return;
+    const { subject, html } = bookingReceivedEmail({
+      userName: b.user?.full_name || "صديقنا",
+      workshopTitle: offeringTitle(isOfferingType(b.offering_type) ? b.offering_type : "career", b.workshop, true),
+      startsAt: slotStartsAtISO(b.slot.date, b.slot.start_time),
+      appUrl: process.env.NEXT_PUBLIC_APP_URL || "",
+    });
+    await sendEmail({ to: email, subject, html });
+  } catch (e) {
+    console.error("sendReceivedEmail failed:", e);
   }
 }

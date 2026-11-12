@@ -12,6 +12,7 @@ import {
   slotStartsAtISO,
   weekdays,
 } from "@/lib/schedule-dates";
+import { JOIN_OPENS_MINUTES } from "@/lib/meeting";
 
 /**
  * What the client's sessions actually look like, at a glance.
@@ -71,6 +72,35 @@ export default function MySessionsBoard({ sessions, locale }: Props) {
   };
 
   const [cursor, setCursor] = useState(() => new Date());
+
+  // Days the coach has open right now, so this calendar shows the month's
+  // availability alongside the client's own sessions. Taken windows don't count.
+  const [openByDate, setOpenByDate] = useState<Map<string, number>>(new Map());
+  useEffect(() => {
+    let live = true;
+    async function loadOpen() {
+      try {
+        const res = await fetch("/api/availability/centralized-slots", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+        const m = new Map<string, number>();
+        for (const x of (Array.isArray(d.slots) ? d.slots : []) as { date: string; taken?: boolean }[]) {
+          if (x.taken) continue;
+          const k = normaliseDate(x.date);
+          m.set(k, (m.get(k) ?? 0) + 1);
+        }
+        if (live) setOpenByDate(m);
+      } catch {
+        /* the sessions calendar still works without it */
+      }
+    }
+    loadOpen();
+    const id = setInterval(loadOpen, 10_000);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
+  }, []);
 
   const dated = useMemo(
     () => sessions.filter((s) => s.date).map((s) => ({ ...s, date: normaliseDate(s.date!) })),
@@ -172,7 +202,7 @@ export default function MySessionsBoard({ sessions, locale }: Props) {
               ))}
             </div>
 
-            {next.meetLink && tick.ms <= 15 * 60_000 && (
+            {next.meetLink && tick.ms <= JOIN_OPENS_MINUTES * 60_000 && (
               <a
                 href={next.meetLink}
                 target="_blank"
@@ -234,27 +264,42 @@ export default function MySessionsBoard({ sessions, locale }: Props) {
             const items = byDate.get(key) ?? [];
             const isToday = key === todayKey;
             const main = items.find((s) => s.state === "confirmed") ?? items[0];
+            const openCount = key >= todayKey ? (openByDate.get(key) ?? 0) : 0;
 
             return (
               <div
                 key={day}
-                title={items.map((s) => `${shortTime(s.start_time)} ${s.title}`).join("\n")}
+                data-open={openCount > 0 ? openCount : undefined}
+                title={[
+                  ...items.map((s) => `${shortTime(s.start_time)} ${s.title}`),
+                  ...(openCount > 0 ? [t(`${openCount} مواعيد متاحة للحجز`, `${openCount} open to book`)] : []),
+                ].join("\n")}
                 className={`aspect-square rounded-lg border flex flex-col items-center justify-center gap-1 ${
-                  items.length
-                    ? "bg-white/[0.05] border-white/15"
-                    : "bg-white/[0.02] border-white/[0.06]"
+                  openCount > 0
+                    ? "bg-green-500/15 border-green-500/40"
+                    : items.length
+                      ? "bg-white/[0.05] border-white/15"
+                      : "bg-white/[0.02] border-white/[0.06]"
                 } ${isToday ? "ring-1 ring-[#F59E0B]/60" : ""}`}
               >
-                <span className={`text-xs ${items.length ? "text-white font-bold" : "text-white/30"}`}>
+                <span className={`text-xs ${items.length || openCount ? "text-white font-bold" : "text-white/30"}`}>
                   {day}
                 </span>
-                {main && <span className={`w-1.5 h-1.5 rounded-full ${TONE[main.state].dot}`} />}
+                {main ? (
+                  <span className={`w-1.5 h-1.5 rounded-full ${TONE[main.state].dot}`} />
+                ) : openCount > 0 ? (
+                  <span className="text-[0.55rem] text-green-300/80">{t("متاح", "open")}</span>
+                ) : null}
               </div>
             );
           })}
         </div>
 
         <div className="flex flex-wrap gap-3 mt-4 pt-3 border-t border-white/10 text-[0.7rem]">
+          <span className="flex items-center gap-1.5 text-white/50">
+            <span className="w-2 h-2 rounded-sm bg-green-500/60" />
+            {t("متاح للحجز", "Open to book")}
+          </span>
           {(["confirmed", "awaiting_review", "awaiting_payment", "attended"] as const).map((k) => (
             <span key={k} className="flex items-center gap-1.5 text-white/50">
               <span className={`w-2 h-2 rounded-full ${TONE[k].dot}`} />

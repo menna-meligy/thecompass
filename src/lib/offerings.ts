@@ -22,11 +22,17 @@ export const OFFERING_PRICE: Record<OfferingType, number> = {
   group: 1200,
 };
 
-/** How many people one slot can hold for this offering. */
+/**
+ * How many people one slot can hold for this offering.
+ *
+ * Every session is private: "group" is the full-workshop bundle (one client,
+ * several sessions), not a room shared with other clients. A slot is one
+ * appointment with one client, so no offering seats more than one.
+ */
 export const OFFERING_CAPACITY: Record<OfferingType, number> = {
   career: 1,
   individual: 1,
-  group: 8,
+  group: 1,
 };
 
 export const CAREER_TITLE_AR = "جلسة Self Awareness وتحديد المسار";

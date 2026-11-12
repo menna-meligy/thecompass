@@ -14,11 +14,11 @@ export const dynamic = "force-dynamic";
  * GET /api/availability/centralized-slots?offering=<workshopId>:individual
  * GET /api/availability/centralized-slots?offering=<workshopId>:group
  *
- * Returns only slots a client can actually take right now: published, not on a
- * blocked day, not marked unavailable, still has a free seat, and not in the
- * past (Cairo wall-clock). A slot held by someone who has uploaded a receipt is
- * already counted in booked_count, so it disappears here for everyone else the
- * moment that receipt lands — which is exactly what "taken" means.
+ * Returns every slot offered for that thing that is published, on an open day,
+ * not pulled by the coach, and not in the past (Cairo wall-clock). Each carries
+ * `taken`: true once someone holds it (a receipt uploaded counts), so every other
+ * client sees it greyed out as taken instead of it silently disappearing, and
+ * cannot book it. The booking API still re-checks atomically.
  */
 
 interface SlotAssignmentRow {
@@ -86,20 +86,21 @@ export async function GET(request: NextRequest) {
       .filter((row) => {
         if (row.is_day_block) return false;
         if (blocked.has(normaliseDate(row.date))) return false;
-        if ((row.admin_marked_status ?? "available") !== "available") return false;
-        if (row.booked_count >= row.capacity) return false;
+        // The coach pulled it: not offered to anyone, not even as "taken".
+        if ((row.admin_marked_status ?? "available") === "unavailable") return false;
         if (isPastSlot(row.date, row.start_time)) return false;
 
         if (!offering) return true;
 
-        // Once someone has taken this window it IS that thing — a group cohort
-        // with seats left is still only open to that same group, never to a
-        // 1-on-1 that would double-book the coach.
+        // A window someone already holds stays on screen as "Taken" for every
+        // client looking at an offering it was open for, so nobody thinks it
+        // vanished or tries to book it. Windows never offered for this thing
+        // are simply not shown.
         if (row.committed_offering_type) {
-          return (
+          const sameThing =
             row.committed_offering_type === offering.offeringType &&
-            (row.committed_workshop_id ?? null) === offering.workshopId
-          );
+            (row.committed_workshop_id ?? null) === offering.workshopId;
+          if (sameThing) return true;
         }
 
         return (row.slot_assignments ?? []).some(
@@ -109,6 +110,17 @@ export async function GET(request: NextRequest) {
         );
       })
       .map((row) => {
+        // A window is ONE appointment: once someone has committed it to any
+        // offering, or it is full, or the coach marked it full, it is taken for
+        // every other client, whatever they were looking at.
+        const committedElsewhere =
+          !!row.committed_offering_type &&
+          !!offering &&
+          !(
+            row.committed_offering_type === offering.offeringType &&
+            (row.committed_workshop_id ?? null) === offering.workshopId
+          );
+
         // Seats must be true for the offering the client is looking at. An
         // untaken window carries the admin's maximum (a group's 8), but booking
         // it as a 1-on-1 collapses it to one — so advertise the offering's own
@@ -119,17 +131,23 @@ export async function GET(request: NextRequest) {
             ? capacityFor(offering.offeringType)
             : row.capacity;
 
+        const taken =
+          committedElsewhere ||
+          row.admin_marked_status === "full" ||
+          row.booked_count >= row.capacity;
+
         return {
-        id: row.id,
-        date: normaliseDate(row.date),
-        start_time: shortTime(row.start_time),
-        end_time: shortTime(row.end_time),
-        capacity: effectiveCapacity,
-        booked_count: row.booked_count,
-        seats_left: Math.max(0, effectiveCapacity - row.booked_count),
-        offerings: (row.slot_assignments ?? [])
-          .filter((a) => a.offering_type)
-          .map((a) => ({ offering_type: a.offering_type, workshop_id: a.workshop_id })),
+          id: row.id,
+          date: normaliseDate(row.date),
+          start_time: shortTime(row.start_time),
+          end_time: shortTime(row.end_time),
+          capacity: effectiveCapacity,
+          booked_count: row.booked_count,
+          seats_left: taken ? 0 : Math.max(0, effectiveCapacity - row.booked_count),
+          taken,
+          offerings: (row.slot_assignments ?? [])
+            .filter((a) => a.offering_type)
+            .map((a) => ({ offering_type: a.offering_type, workshop_id: a.workshop_id })),
         };
       });
 

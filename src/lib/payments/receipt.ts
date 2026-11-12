@@ -89,17 +89,34 @@ export function validateReceipt(
 
 /** Run OCR in the BROWSER (tesseract.js is too heavy for serverless). Reads with
  * two page-seg modes for coverage. Uses the smaller/faster tessdata model. */
-export async function ocrReceipt(image: Blob | string): Promise<string> {
+export async function ocrReceipt(image: Blob | string, timeoutMs = 45_000): Promise<string> {
   const { createWorker } = await import("tesseract.js");
-  const worker = await createWorker("eng", 1, {
-    langPath: "https://tessdata.projectnaptha.com/4.0.0_fast",
+  let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  // The language file comes from a third-party CDN. On a slow or blocked
+  // connection it never errors, it just never finishes, so the upload spinner
+  // would spin forever. Give up and let the server hand it to the coach.
+  const run = async () => {
+    worker = await createWorker("eng", 1, {
+      langPath: "https://tessdata.projectnaptha.com/4.0.0_fast",
+    });
+    let out = "";
+    for (const psm of ["3", "11"]) {
+      await worker.setParameters({ tessedit_pageseg_mode: psm as never });
+      const { data: { text } } = await worker.recognize(image);
+      out += "\n" + text;
+    }
+    return out;
+  };
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("ocr_timeout")), timeoutMs);
   });
-  let out = "";
-  for (const psm of ["3", "11"]) {
-    await worker.setParameters({ tessedit_pageseg_mode: psm as never });
-    const { data: { text } } = await worker.recognize(image);
-    out += "\n" + text;
+
+  try {
+    return await Promise.race([run(), timeout]);
+  } finally {
+    clearTimeout(timer);
+    (worker as { terminate: () => Promise<unknown> } | null)?.terminate().catch(() => {});
   }
-  await worker.terminate();
-  return out;
 }

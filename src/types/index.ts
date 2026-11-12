@@ -455,7 +455,9 @@ export type Database = {
           payment_reminder_sent_at: string | null;
           payment_cancelled_at: string | null;
           reminder_1d_sent_at: string | null;
-          reminder_30m_sent_at: string | null;
+          reminder_1h_sent_at: string | null;
+          parent_booking_id: string | null;
+          is_continuation: boolean;
         };
         Insert: {
           id?: string;
@@ -476,7 +478,9 @@ export type Database = {
           payment_reminder_sent_at?: string | null;
           payment_cancelled_at?: string | null;
           reminder_1d_sent_at?: string | null;
-          reminder_30m_sent_at?: string | null;
+          reminder_1h_sent_at?: string | null;
+          parent_booking_id?: string | null;
+          is_continuation?: boolean;
         };
         Update: {
           id?: string;
@@ -497,7 +501,9 @@ export type Database = {
           payment_reminder_sent_at?: string | null;
           payment_cancelled_at?: string | null;
           reminder_1d_sent_at?: string | null;
-          reminder_30m_sent_at?: string | null;
+          reminder_1h_sent_at?: string | null;
+          parent_booking_id?: string | null;
+          is_continuation?: boolean;
         };
         Relationships: [
           {
@@ -1103,6 +1109,60 @@ export type Database = {
           updated_at?: string;
         };
         Relationships: [];
+      };
+      session_attachments: {
+        Row: {
+          id: string;
+          booking_id: string;
+          uploaded_by: string;
+          role: "mentee" | "mentor";
+          file_url: string;
+          file_name: string;
+          file_type: string | null;
+          file_size: number | null;
+          note: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          booking_id: string;
+          uploaded_by: string;
+          role: "mentee" | "mentor";
+          file_url: string;
+          file_name: string;
+          file_type?: string | null;
+          file_size?: number | null;
+          note?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          booking_id?: string;
+          uploaded_by?: string;
+          role?: "mentee" | "mentor";
+          file_url?: string;
+          file_name?: string;
+          file_type?: string | null;
+          file_size?: number | null;
+          note?: string | null;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "session_attachments_booking_id_fkey";
+            columns: ["booking_id"];
+            isOneToOne: false;
+            referencedRelation: "bookings";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "session_attachments_uploaded_by_fkey";
+            columns: ["uploaded_by"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          }
+        ];
       };
       notes_audit_log: {
         Row: {

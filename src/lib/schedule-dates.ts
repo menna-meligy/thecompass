@@ -146,3 +146,24 @@ export function formatISODate(date: string, isAr: boolean): string {
   if (!y || !m || !day) return d;
   return `${day} ${monthName(m - 1, isAr)} ${y}`;
 }
+
+/**
+ * An instant as a person reads it in Cairo: "Sat, 3 Nov, 3:00 PM".
+ * Sessions are Cairo wall-clock appointments, so this is the same for a client
+ * abroad as for one at home.
+ */
+export function formatCairoWhen(iso: string | null | undefined, isAr: boolean, withYear = false): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat(isAr ? "ar-EG" : "en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    ...(withYear ? { year: "numeric" } : {}),
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZone: CAIRO_TZ,
+  }).format(d);
+}

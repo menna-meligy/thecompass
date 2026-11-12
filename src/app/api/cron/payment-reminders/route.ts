@@ -14,6 +14,7 @@ import { sendEmail } from "@/lib/email/resend";
 import { paymentReminderEmail, paymentCancelledEmail } from "@/lib/email/templates";
 import { logError } from "@/lib/observability/logger";
 import { offeringTitle, isOfferingType } from "@/lib/offerings";
+import { isAwaitingReview } from "@/lib/payments/awaiting-review";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,7 +33,9 @@ interface BookingRow {
   _unused_session: {
     workshop: { title_ar: string | null; title_en: string | null } | null;
   } | null;
-  payment: { amount: number | null; status: string } | null;
+  slot_reserved_at: string | null;
+  hold_expires_at: string | null;
+  payment: { amount: number | null; status: string } | { amount: number | null; status: string }[] | null;
 }
 
 function authorized(req: NextRequest): boolean {
@@ -69,7 +72,7 @@ export async function GET(req: NextRequest) {
     })
       .from("bookings")
       .select(
-        "id, status, payment_deadline, payment_reminder_sent_at, payment_cancelled_at, user_id, session_id, offering_type, user:profiles(email, full_name), workshop:workshops(title_ar, title_en), payment:payments(amount, status)"
+        "id, status, payment_deadline, payment_reminder_sent_at, payment_cancelled_at, user_id, session_id, offering_type, slot_reserved_at, hold_expires_at, user:profiles(email, full_name), workshop:workshops(title_ar, title_en), payment:payments(amount, status)"
       )
       .eq("status", "pending")
       .is("payment_cancelled_at", false);
@@ -92,6 +95,9 @@ export async function GET(req: NextRequest) {
     summary.considered = bookings.length;
 
     for (const b of bookings) {
+      // Paid and waiting on the coach: not our clock to run out.
+      if (isAwaitingReview(b)) continue;
+
       const deadline = new Date(b.payment_deadline!).getTime();
       const ms = deadline - now.getTime();
       const hours = ms / (60 * 60 * 1000);
@@ -103,7 +109,8 @@ export async function GET(req: NextRequest) {
         b.workshop,
         true,
       );
-      const amount = b.payment?.amount ? `${b.payment.amount} ج.م` : "-";
+      const firstPayment = Array.isArray(b.payment) ? b.payment[0] : b.payment;
+      const amount = firstPayment?.amount ? `${firstPayment.amount} ج.م` : "-";
 
       // Cancel if deadline passed
       if (ms <= 0) {
