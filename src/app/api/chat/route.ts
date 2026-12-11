@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { createAdminClient } from "@/lib/supabase/server";
 import { CHAT_MODEL, SYSTEM_PROMPT, TOOLS, searchScholarships } from "@/lib/chat/knowledge";
+import { runOpenAICompat } from "@/lib/chat/openai-compat";
 import { logError } from "@/lib/observability/logger";
 
 export const runtime = "nodejs";
@@ -28,8 +29,10 @@ export async function POST(req: NextRequest) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   if (limited(ip)) return NextResponse.json({ error: "rate_limited" }, { status: 429 });
 
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key || key.startsWith("your_")) return NextResponse.json({ error: "not_configured" }, { status: 503 });
+  const real = (v?: string) => (v && !v.startsWith("your_") ? v : undefined);
+  const key = real(process.env.ANTHROPIC_API_KEY);
+  const freeKey = real(process.env.GEMINI_API_KEY) || real(process.env.GROQ_API_KEY);
+  if (!key && !freeKey) return NextResponse.json({ error: "not_configured" }, { status: 503 });
 
   const body = await req.json().catch(() => null);
   const raw = Array.isArray(body?.messages) ? body.messages : [];
@@ -42,8 +45,28 @@ export async function POST(req: NextRequest) {
   }
   while (messages[0].role !== "user") messages.shift();
 
-  const client = new Anthropic({ apiKey: key });
   const db = (await createAdminClient()) as unknown as { from: (t: string) => any };
+
+  // Free-tier path (Gemini or Groq, OpenAI-compatible) used when no Anthropic key is set.
+  if (!key) {
+    try {
+      const reply = await runOpenAICompat(freeKey!, !!process.env.GEMINI_API_KEY, messages as { role: string; content: string }[], async (args) => {
+        try {
+          const rows = await searchScholarships(db, args);
+          return rows.length ? JSON.stringify(rows) : "No matching programmes in the database.";
+        } catch (e) {
+          logError(e, { where: "api/chat", op: "search" });
+          return "The database lookup failed. Tell the user to try again.";
+        }
+      });
+      return NextResponse.json({ reply });
+    } catch (e) {
+      logError(e, { where: "api/chat", op: "model-free" });
+      return NextResponse.json({ error: "failed" }, { status: 502 });
+    }
+  }
+
+  const client = new Anthropic({ apiKey: key });
 
   try {
     const convo = [...messages];
