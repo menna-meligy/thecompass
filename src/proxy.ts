@@ -5,7 +5,7 @@ import { routing } from "@/i18n/routing";
 
 const intlMiddleware = createMiddleware(routing);
 
-const protectedPaths = ["/dashboard", "/admin"];
+const protectedPaths = ["/dashboard", "/admin", "/mentor", "/session"];
 
 function isProtectedPath(pathname: string): boolean {
   const withoutLocale = pathname.replace(/^\/(ar|en)/, "");

@@ -102,7 +102,7 @@ export async function GET(req: NextRequest) {
         true,
       );
       // Always resolve to a real room: a reminder without a door is useless.
-      const link = meetingLink(b.google_meet_link);
+      const link = appUrl ? `${appUrl}/ar/session/${b.id}` : meetingLink(b.google_meet_link);
 
       const due1d = !b.reminder_1d_sent_at && ms <= DAY && ms > 70 * MIN;
       const due1h = !b.reminder_1h_sent_at && ms <= 70 * MIN && ms > 0;

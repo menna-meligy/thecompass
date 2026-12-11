@@ -7,6 +7,7 @@ import { useLocale } from "next-intl";
 import { LayoutDashboard, Calendar, Map, User, LogOut, Compass, Menu, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
+import ChatWidget from "@/components/chat/ChatWidget";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const locale = useLocale();
@@ -117,6 +118,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <main className="flex-1 bg-[#0f172a] overflow-auto">
         {children}
       </main>
+      <ChatWidget />
     </div>
   );
 }

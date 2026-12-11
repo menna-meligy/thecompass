@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { requireAdmin } from "@/lib/admin-guard";
+import { requireStaff, stripMoney } from "@/lib/admin-guard";
 import { parseOfferingKey, capacityFor, type OfferingType } from "@/lib/offerings";
 import { normaliseDate, shortTime } from "@/lib/schedule-dates";
 
@@ -15,9 +15,9 @@ const DAY_BLOCK_END = "23:59";
  * of their receipt), so the coach can see the schedule ahead of time.
  */
 export async function GET(_request: NextRequest) {
-  const guard = await requireAdmin();
+  const guard = await requireStaff();
   if (!guard.ok) return guard.response;
-  const { admin } = guard;
+  const { admin, role } = guard;
 
   // Same lazy expiry the public feed does, so the coach sees the same truth.
   await (admin as any).rpc("expire_stale_holds");
@@ -73,7 +73,7 @@ export async function GET(_request: NextRequest) {
     bookings: bookingsBySlot.get(s.id) ?? [],
   }));
 
-  return NextResponse.json(shaped);
+  return NextResponse.json(role === "mentor" ? stripMoney(shaped) : shaped);
 }
 
 /**
@@ -86,7 +86,7 @@ export async function GET(_request: NextRequest) {
  *       → close the whole day; nothing on it is bookable
  */
 export async function POST(request: NextRequest) {
-  const guard = await requireAdmin();
+  const guard = await requireStaff();
   if (!guard.ok) return guard.response;
   const { admin, userId } = guard;
 

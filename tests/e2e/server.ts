@@ -18,6 +18,10 @@ import * as records from "@/app/api/session-records/route";
 import * as change from "@/app/api/bookings/change/route";
 import * as cont from "@/app/api/bookings/continue/route";
 import * as mentorReschedule from "@/app/api/admin/bookings/reschedule/route";
+import * as chatRoute from "@/app/api/chat/route";
+import * as feedbackRoute from "@/app/api/feedback/route";
+import * as transcriptsRoute from "@/app/api/transcripts/route";
+import * as mentorSessionsRoute from "@/app/api/mentor/sessions/route";
 
 const PORT = Number(process.env.PORT ?? 4177);
 const OUT = path.resolve(__dirname, ".out");
@@ -27,7 +31,48 @@ const routes: Record<string, Record<string, (r: NextRequest) => Promise<Response
   "/api/bookings/change": change as never,
   "/api/bookings/continue": cont as never,
   "/api/admin/bookings/reschedule": mentorReschedule as never,
+  "/api/chat": chatRoute as never,
+  "/api/feedback": feedbackRoute as never,
+  "/api/transcripts": transcriptsRoute as never,
+  "/api/mentor/sessions": mentorSessionsRoute as never,
 };
+
+// ── stand-ins for the two outside AI services ────────────────────────────────
+/** What OpenAI last received, so a test can see the recording really arrived. */
+const openai = { calls: 0, lastSize: 0, lastName: "", lastModel: "" };
+
+/** A tiny Anthropic Messages API: looks things up via the tool, then answers from the result. */
+function fakeClaude(body: any) {
+  const msgs = body.messages as any[];
+  const last = msgs[msgs.length - 1];
+  const text = (m: any) => (typeof m.content === "string" ? m.content : "");
+  const reply = (content: any[], stop: string) => ({
+    id: "msg_test", type: "message", role: "assistant", model: body.model, content, stop_reason: stop,
+    stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+  });
+  if (Array.isArray(last.content) && last.content[0]?.type === "tool_result") {
+    const result = String(last.content[0].content);
+    const rows = result.startsWith("[") ? JSON.parse(result) : [];
+    if (!rows.length) return reply([{ type: "text", text: "I don't have that programme in my database. Book a session for personal advice." }], "end_turn");
+    const lines = rows.map((r: any) => `${r.name_en} (${r.country}): ${r.official_url}`).join("\n");
+    return reply([{ type: "text", text: `Here is what I found:\n${lines}\nPlease confirm dates on the official link.` }], "end_turn");
+  }
+  const t = text(last).toLowerCase();
+  if (t.includes("xss")) return reply([{ type: "text", text: "<img src=x onerror=window.__pwned=1> see http://x.test/a" }], "end_turn");
+  const input: any = t.includes("chevening") ? { query: "chevening" }
+    : t.includes("germany") || text(last).includes("ألمانيا") ? { country: "Germany", level: "master" }
+    : { query: "atlantis" };
+  return reply([{ type: "tool_use", id: "tu_1", name: "search_scholarships", input }], "tool_use");
+}
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (url: any, init?: any) => {
+  if (String(url).startsWith("https://api.openai.com/")) {
+    const file = (init?.body as FormData).get("file") as File;
+    openai.calls++; openai.lastSize = file.size; openai.lastName = file.name; openai.lastModel = String((init.body as FormData).get("model"));
+    return new Response(JSON.stringify({ text: "Hello, this is the transcript. مرحبا بكم", language: "english" }), { status: 200 });
+  }
+  return realFetch(url, init);
+}) as typeof fetch;
 
 // ── the world every scenario shares ──────────────────────────────────────────
 async function seed(w: World) {
@@ -102,6 +147,21 @@ async function seed(w: World) {
   await w.booking(ids.dina, await w.slot(inDays(2), [["group", W2]]), { type: "group", workshop: W2 });
   await w.fn(`book_continuation($1,$2,$3)`, [ids.dina, await w.slot(inDays(14), [["group", W2]]), W2]);
 
+  // ── platform features ──────────────────────────────────────────────────────
+  ids.mentor = await w.user("mentor", "Mentor Mona");
+  // Two future, paid, confirmed sessions waiting for the mentor's answer.
+  for (const [key, name, day] of [["rana", "Rana Salem", 8], ["salma", "Salma Nabil", 9]] as const) {
+    ids[key] = await w.user("user", name);
+    ids[key + "Booking"] = await w.booking(ids[key], await w.slot(inDays(day), [["individual", W]]), { type: "individual", workshop: W });
+    await w.q(`update payments set amount=750, currency='EGP', method='instapay' where booking_id=$1`, [ids[key + "Booking"]]);
+  }
+  // Sessions that already happened, for feedback and transcripts.
+  for (const [key, name] of [["yara", "Yara Magdy"], ["yara2", "Yara Two"], ["yara3", "Yara Three"], ["yara4", "Yara Four"], ["yara5", "Yara Five"]] as const) {
+    ids[key] = await w.user("user", name);
+    ids[key + "Booking"] = await w.booking(ids[key], await w.slot(inMinutes(-90), [["individual", W]]), { type: "individual", workshop: W });
+    await w.q(`update payments set amount=750, currency='EGP' where booking_id=$1`, [ids[key + "Booking"]]);
+  }
+
   // Newbie: nothing yet.
   ids.newbie = await w.user("user", "Newbie");
   return ids;
@@ -135,6 +195,15 @@ async function main() {
   useDb(w.db);
   process.env.ADMIN_EMAIL = "coach@albosla.test";
   process.env.NEXT_PUBLIC_APP_URL = `http://localhost:${PORT}`;
+  process.env.ANTHROPIC_API_KEY = "sk-test";
+  process.env.ANTHROPIC_BASE_URL = `http://localhost:${PORT}`;
+  process.env.OPENAI_API_KEY = "sk-openai-test";
+  await w.db.exec(`
+    alter table bookings add column if not exists google_meet_link text;
+    alter table payments add column if not exists amount numeric;
+    alter table payments add column if not exists currency text;
+    alter table payments add column if not exists gateway_txn_id text;
+    alter table profiles add column if not exists phone text;`);
   const ids = await seed(w);
   fs.writeFileSync(path.join(OUT, "ids.json"), JSON.stringify(ids, null, 2));
 
@@ -161,6 +230,12 @@ async function main() {
       if (url.pathname === "/__sql") {
         const { sql, params } = JSON.parse(body.toString() || "{}");
         return send(200, JSON.stringify((await w.q(sql, params ?? [])), (_k, v) => (typeof v === "bigint" ? Number(v) : v)));
+      }
+      if (url.pathname === "/__openai") return send(200, JSON.stringify(openai));
+      if (url.pathname === "/v1/messages") return send(200, JSON.stringify(fakeClaude(JSON.parse(body.toString()))));
+      if (url.pathname.startsWith("/__upload/") && req.method === "PUT") {
+        fake.storage.set(decodeURIComponent(url.pathname.slice("/__upload/".length)), { size: body.length, contentType: String(req.headers["content-type"] ?? ""), bytes: body });
+        return send(200, "{}");
       }
       if (url.pathname === "/api/availability/centralized-slots") {
         return send(200, JSON.stringify(await slotsFor(w, url.searchParams.get("offering"))));

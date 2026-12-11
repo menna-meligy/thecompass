@@ -20,6 +20,7 @@ import {
   Menu,
   X,
   BarChart3,
+  GraduationCap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
@@ -150,6 +151,7 @@ export function AdminSidebar() {
       groupEn: "Programs",
       items: [
         { href: `/${locale}/admin/workshops`, labelAr: "الجلسات والورش", labelEn: "Sessions & Workshops", icon: BookOpen },
+        { href: `/${locale}/admin/scholarships`, labelAr: "المنح والقبول", labelEn: "Scholarships", icon: GraduationCap },
         { href: `/${locale}/admin/reflections`, labelAr: "رسائل التشجيع", labelEn: "Reflections", icon: FileText },
       ],
     },

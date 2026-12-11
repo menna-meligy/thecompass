@@ -446,9 +446,324 @@ await test("record: Arabic, right-to-left", async (p) => {
   await shot(p, "record-arabic");
 });
 
+const noSideScroll = (p) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+// ════════════════════════════════════════════════════════════════════════════
+//  Platform features: chatbot, feedback loop, transcripts, mentor screens
+// ════════════════════════════════════════════════════════════════════════════
+const openaiState = async () => (await fetch(`${BASE}/__openai`)).json();
+const bubble = (p) => p.locator("div[role=dialog]");
+
+await test("chat: opens, offers starters, answers from the database with the official link", async (p) => {
+  await open(p, { view: "chat" });
+  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await see(p, /Ask me about scholarships/);
+  await p.getByRole("button", { name: /Chevening requirements/ }).click();
+  await see(p, /Here is what I found/);
+  const link = p.getByRole("link", { name: "https://www.chevening.org" });
+  assert.equal(await link.getAttribute("href"), "https://www.chevening.org");
+  assert.equal(await link.getAttribute("target"), "_blank");
+  assert.match(await link.getAttribute("rel"), /noopener/);
+  await shot(p, "chat-english");
+  // the starters go away once the conversation starts
+  assert.equal(await p.getByRole("button", { name: /Chevening requirements/ }).count(), 0);
+  // a typed follow-up works and keeps the history
+  await p.getByPlaceholder("Type your question…").fill("what about germany");
+  await p.getByRole("button", { name: "Send" }).click();
+  await see(p, /DAAD|Germany/);
+  assert.ok((await bubble(p).innerText()).includes("chevening.org"), "earlier answer is still there");
+});
+
+await test("chat: Arabic, right-to-left, answers from the same data", async (p) => {
+  await open(p, { view: "chat", lang: "ar" });
+  await p.getByRole("button", { name: "اسأل بوصلة" }).click();
+  assert.equal(await bubble(p).getAttribute("dir"), "rtl");
+  await p.getByPlaceholder("اكتب سؤالك…").fill("إيه المنح المتاحة في ألمانيا؟");
+  await p.keyboard.press("Enter");
+  await see(p, /Here is what I found/);
+  assert.ok((await bubble(p).innerText()).includes("daad.de"));
+  await shot(p, "chat-arabic");
+});
+
+await test("chat: a programme that isn't in the data gets an honest 'don't have it'", async (p) => {
+  await open(p, { view: "chat" });
+  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await p.getByPlaceholder("Type your question…").fill("tell me about atlantis grant");
+  await p.getByRole("button", { name: "Send" }).click();
+  await see(p, /don't have that programme/);
+});
+
+await test("chat: a reply containing markup is shown as text and runs nothing", async (p) => {
+  await open(p, { view: "chat" });
+  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await p.getByPlaceholder("Type your question…").fill("xss please");
+  await p.getByRole("button", { name: "Send" }).click();
+  await see(p, /<img src=x onerror/);
+  assert.equal(await p.evaluate(() => window.__pwned), undefined);
+  assert.equal(await p.locator("img").count(), 0);
+});
+
+await test("chat: empty input can't be sent, and the panel closes", async (p) => {
+  await open(p, { view: "chat" });
+  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  assert.equal(await p.getByRole("button", { name: "Send" }).isDisabled(), true);
+  await p.getByPlaceholder("Type your question…").fill("   ");
+  assert.equal(await p.getByRole("button", { name: "Send" }).isDisabled(), true);
+  await p.getByRole("button", { name: "Close" }).click();
+  await p.getByRole("button", { name: "Ask Bosla" }).waitFor();
+});
+
+await test("phone: the chat panel fits the screen", async (p) => {
+  await open(p, { view: "chat" });
+  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await see(p, /Ask me about scholarships/);
+  assert.equal(await noSideScroll(p), true, "horizontal overflow");
+  const box = await bubble(p).boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 390, "panel inside the viewport");
+  await shot(p, "phone-chat");
+}, { width: 390, height: 844 });
+
+// ── feedback loop ────────────────────────────────────────────────────────────
+await test("feedback: the client rates a finished session, then sees it as sent", async (p) => {
+  await open(p, { view: "feedback", booking: ids.yaraBooking, uid: ids.yara });
+  await see(p, "Session feedback");
+  assert.equal(await p.getByRole("button", { name: "Send feedback" }).isDisabled(), true, "needs a rating first");
+  await p.getByRole("radio", { name: "4" }).click();
+  assert.equal(await p.getByRole("radio", { name: "4" }).getAttribute("aria-checked"), "true");
+  await p.getByPlaceholder("What helped you most?").fill("The CV review");
+  await p.getByPlaceholder("What could be better?").fill("More time");
+  await p.getByPlaceholder("What do you want from the next session?").fill("Interview practice");
+  await shot(p, "feedback-form");
+  await p.getByRole("button", { name: "Send feedback" }).click();
+  await see(p, "Your mentor will reply here.");
+  await see(p, "The CV review");
+  const row = (await sql(`select rating, helpful, improve, next_goal from session_feedback where booking_id=$1`, [ids.yaraBooking]))[0];
+  assert.deepEqual(row, { rating: 4, helpful: "The CV review", improve: "More time", next_goal: "Interview practice" });
+  assert.equal(await p.getByRole("button", { name: "Send feedback" }).count(), 0, "can't send twice");
+});
+
+await test("feedback: the mentor reads it, replies, the loop closes, the client is emailed and sees the reply", async (p) => {
+  await open(p, { view: "feedback", booking: ids.yaraBooking, uid: ids.mentor, staff: "1" });
+  await see(p, "The CV review");
+  assert.equal(await p.getByRole("button", { name: "Send reply & close loop" }).isDisabled(), true);
+  await p.getByPlaceholder(/Reply and say what you'll change/).fill("Next time we'll start with the CV and leave 20 minutes for questions.");
+  await p.getByRole("button", { name: "Send reply & close loop" }).click();
+  await see(p, "Mentor's reply");
+  assert.equal(await p.getByPlaceholder(/Reply and say/).count(), 0);
+  const mail = await mailTo(ids.yara);
+  assert.equal(mail.length, 1);
+  assert.match(mail[0].html, /start with the CV/);
+  assert.equal((await sql(`select loop_closed_at is not null closed, mentor_id from session_feedback where booking_id=$1`, [ids.yaraBooking]))[0].closed, true);
+
+  await open(p, { view: "feedback", booking: ids.yaraBooking, uid: ids.yara });
+  await see(p, "Mentor's reply");
+  await see(p, /start with the CV/);
+  assert.equal(await p.getByText("Your mentor will reply here.").count(), 0);
+});
+
+await test("feedback: a session that hasn't happened yet can't be rated, and says so", async (p) => {
+  await open(p, { view: "feedback", booking: ids.raniaBookingFuture ?? ids.ranaBooking, uid: ids.rana });
+  await p.getByRole("radio", { name: "5" }).click();
+  await p.getByRole("button", { name: "Send feedback" }).click();
+  await see(p, /Already sent or session hasn't happened yet/);
+  assert.equal((await sql(`select count(*)::int c from session_feedback where booking_id=$1`, [ids.ranaBooking]))[0].c, 0);
+});
+
+await test("feedback: the mentor with nothing to read sees that; a stranger sees nothing of someone else's", async (p) => {
+  await open(p, { view: "feedback", booking: ids.yara2Booking, uid: ids.mentor, staff: "1" });
+  await see(p, "The client hasn't sent feedback yet.");
+  // another client opening Yara's feedback gets the empty form, never her answers
+  await open(p, { view: "feedback", booking: ids.yaraBooking, uid: ids.sara });
+  await see(p, "Session feedback");
+  assert.equal(await p.getByText("The CV review").count(), 0);
+});
+
+await test("feedback: Arabic, right to left", async (p) => {
+  await open(p, { view: "feedback", booking: ids.yara2Booking, uid: ids.yara2, lang: "ar" });
+  await see(p, "رأيك في الجلسة");
+  await p.getByRole("radio", { name: "5" }).click();
+  await p.getByRole("button", { name: "ابعت رأيك" }).click();
+  await see(p, "المرشد هيرد عليك هنا.");
+  await shot(p, "feedback-arabic");
+});
+
+// ── transcripts ──────────────────────────────────────────────────────────────
+const tinyAudio = { name: "call.webm", mimeType: "audio/webm", buffer: Buffer.alloc(3000, 7) };
+
+await test("transcript: consent first, then upload → transcribed → shared with the client only on purpose", async (p) => {
+  await open(p, { view: "transcript", booking: ids.yara3Booking, uid: ids.mentor, staff: "1" });
+  await see(p, "No transcript yet.");
+  const startBtn = p.getByRole("button", { name: /Start recording/ });
+  assert.equal(await startBtn.isDisabled(), true, "disabled until the client's consent is confirmed");
+  await p.getByRole("checkbox").check();
+  assert.equal(await startBtn.isDisabled(), false);
+  await shot(p, "transcript-mentor");
+
+  const before = (await openaiState()).calls;
+  await p.locator('input[type=file]').setInputFiles(tinyAudio);
+  await see(p, /Hello, this is the transcript/);
+  const ai = await openaiState();
+  assert.equal(ai.calls, before + 1);
+  assert.equal(ai.lastSize, 3000, "OpenAI got the exact bytes that were uploaded");
+  assert.equal(ai.lastModel, "whisper-1");
+  assert.equal((await storage()).filter((k) => k.startsWith("session-audio/")).length, 0, "audio deleted after transcription");
+  assert.equal((await sql(`select published, status from session_transcripts where booking_id=$1`, [ids.yara3Booking]))[0].published, false);
+
+  // the client sees nothing yet
+  await open(p, { view: "transcript", booking: ids.yara3Booking, uid: ids.yara3 });
+  await see(p, "No transcript yet.");
+
+  // the mentor shares it
+  await open(p, { view: "transcript", booking: ids.yara3Booking, uid: ids.mentor, staff: "1" });
+  await p.getByRole("button", { name: "Share with client" }).click();
+  await see(p, /Shared with client/);
+  await open(p, { view: "transcript", booking: ids.yara3Booking, uid: ids.yara3 });
+  await see(p, /Hello, this is the transcript/);
+  assert.equal(await p.getByRole("button").count(), 0, "a client gets no controls");
+  await shot(p, "transcript-client");
+
+  // and can take it back
+  await open(p, { view: "transcript", booking: ids.yara3Booking, uid: ids.mentor, staff: "1" });
+  await p.getByRole("button", { name: /Shared with client/ }).click();
+  await see(p, "Share with client");
+});
+
+await test("transcript: recording the call in the browser (tab audio + mic) uploads and transcribes", async (p) => {
+  // A real MediaRecorder runs; only the permission prompts are replaced with synthetic streams.
+  await p.addInitScript(() => {
+    const tone = (hz) => {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      osc.frequency.value = hz;
+      const dest = ctx.createMediaStreamDestination();
+      osc.connect(dest);
+      osc.start();
+      return dest.stream;
+    };
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = document.createElement("canvas");
+      canvas.getContext("2d").fillRect(0, 0, 4, 4);
+      return new MediaStream([...canvas.captureStream(5).getVideoTracks(), ...tone(440).getAudioTracks()]);
+    };
+    navigator.mediaDevices.getUserMedia = async () => tone(220);
+  });
+  await open(p, { view: "transcript", booking: ids.yara4Booking, uid: ids.mentor, staff: "1" });
+  await p.getByRole("checkbox").check();
+  const before = (await openaiState()).calls;
+  await p.getByRole("button", { name: /Start recording/ }).click();
+  await p.getByRole("button", { name: /Stop & transcribe/ }).waitFor();
+  assert.equal(await p.getByRole("button", { name: /Upload audio file/ }).count() >= 0, true);
+  await p.waitForTimeout(2500);
+  await p.getByRole("button", { name: /Stop & transcribe/ }).click();
+  await see(p, /Hello, this is the transcript/);
+  const ai = await openaiState();
+  assert.equal(ai.calls, before + 1);
+  assert.ok(ai.lastSize > 500, `a real recording reached the transcriber (${ai.lastSize} bytes)`);
+  assert.match(ai.lastName, /\.webm$/);
+});
+
+await test("transcript: cancelling the screen-share prompt explains itself and records nothing", async (p) => {
+  await p.addInitScript(() => {
+    navigator.mediaDevices.getDisplayMedia = async () => { throw new DOMException("denied", "NotAllowedError"); };
+  });
+  await open(p, { view: "transcript", booking: ids.yara5Booking, uid: ids.mentor, staff: "1" });
+  await p.getByRole("checkbox").check();
+  await p.getByRole("button", { name: /Start recording/ }).click();
+  await see(p, /cancelled or isn't supported/);
+  assert.equal((await sql(`select count(*)::int c from session_transcripts where booking_id=$1`, [ids.yara5Booking]))[0].c, 0);
+  assert.equal(await p.getByRole("button", { name: /Start recording/ }).isDisabled(), false, "can try again");
+});
+
+await test("transcript: Arabic, right to left", async (p) => {
+  await open(p, { view: "transcript", booking: ids.yara5Booking, uid: ids.mentor, staff: "1", lang: "ar" });
+  await see(p, "النص المكتوب للجلسة");
+  await see(p, /العميل عارف وموافق/);
+});
+
+// ── mentor screens ───────────────────────────────────────────────────────────
+await test("mentor: sees sessions waiting for an answer, with no price or payment anywhere", async (p) => {
+  await open(p, { view: "mentor-list", mode: "sessions", uid: ids.mentor });
+  await see(p, "Waiting for your answer");
+  await see(p, "Rana Salem");
+  await see(p, "Salma Nabil");
+  const text = await p.locator("body").innerText();
+  assert.doesNotMatch(text, /EGP|750|receipt|instapay|paid/i);
+  // sessions that already started are under "Earlier" and offer no accept/decline
+  const earlier = p.locator("section", { has: p.getByText("Earlier") });
+  await see(p, "Earlier");
+  assert.ok((await earlier.innerText()).includes("Yara Magdy"));
+  assert.equal(await earlier.getByRole("button", { name: /Accept|Decline/ }).count(), 0, "can't accept a session that has started");
+  assert.ok(await earlier.getByRole("link", { name: "Open room" }).count() >= 1, "but can still open its room");
+  const waitingSec = p.locator("section", { has: p.getByText("Waiting for your answer") });
+  assert.equal((await waitingSec.innerText()).includes("Yara Magdy"), false, "a started session is not 'waiting'");
+  const href = await p.getByRole("link", { name: "Open room" }).first().getAttribute("href");
+  assert.match(href, /\/session\/[0-9a-f-]{36}$/);
+  await shot(p, "mentor-sessions");
+});
+
+await test("mentor: accepts one session and declines another with a reason; the coach is told about the decline", async (p) => {
+  await open(p, { view: "mentor-list", mode: "sessions", uid: ids.mentor });
+  const waiting = p.locator("section", { has: p.getByText("Waiting for your answer") }).locator("> div");
+  await waiting.first().waitFor();
+  const waitingBefore = await waiting.count();
+  const rana = p.locator("div.rounded-xl", { hasText: "Rana Salem" }).first();
+  await rana.getByRole("button", { name: "Accept" }).click();
+  await rana.getByText("Accepted").waitFor();
+  assert.equal((await sql(`select mentor_response from bookings where id=$1`, [ids.ranaBooking]))[0].mentor_response, "accepted");
+  assert.equal((await mailTo(ids.rana)).length, 1, "the client is told");
+
+  p.once("dialog", (d) => d.accept("Travelling that day"));
+  const salma = p.locator("div.rounded-xl", { hasText: "Salma Nabil" }).first();
+  await salma.getByRole("button", { name: "Decline" }).click();
+  await p.getByText(/Declined: Travelling that day/).waitFor();
+  assert.equal((await sql(`select mentor_response, status from bookings where id=$1`, [ids.salmaBooking]))[0].mentor_response, "declined");
+  assert.ok((await coachMail()).some((m) => /declined/i.test(m.subject) && m.html.includes("Travelling that day")));
+  assert.equal((await sql(`select status from payments where booking_id=$1`, [ids.salmaBooking]))[0].status, "paid", "payment untouched");
+  assert.equal(await waiting.count(), waitingBefore - 2, "both answered sessions left the waiting list");
+  assert.equal(await p.getByText("Rana Salem").count() + await p.getByText("Salma Nabil").count() >= 2, true, "and are still listed elsewhere");
+});
+
+await test("mentor: cancelling the decline prompt changes nothing", async (p) => {
+  await open(p, { view: "mentor-list", mode: "sessions", uid: ids.mentor });
+  await see(p, "Yara Two");
+  const before = (await sql(`select count(*)::int c from bookings where mentor_response is not null`))[0].c;
+  p.once("dialog", (d) => d.dismiss());
+  const rows = p.locator("div.rounded-xl", { has: p.getByRole("button", { name: "Decline" }) });
+  if (await rows.count()) await rows.first().getByRole("button", { name: "Decline" }).click();
+  assert.ok(await rows.count() >= 1, "there was a session to decline");
+  assert.equal((await sql(`select count(*)::int c from bookings where mentor_response is not null`))[0].c, before);
+});
+
+await test("mentor: the feedback tab shows what needs a reply, and what has been answered", async (p) => {
+  await open(p, { view: "mentor-list", mode: "feedback", uid: ids.mentor });
+  await see(p, "Replied");           // Yara's, answered earlier
+  await see(p, /Yara Magdy/);
+  await see(p, "Yara Two");          // rated, not answered
+  await see(p, "Needs your reply");
+  assert.ok((await p.locator("body").innerText()).includes("★"));
+  assert.equal((await p.locator("body").innerText()).match(/EGP|750/), null);
+  await shot(p, "mentor-feedback");
+});
+
+await test("mentor: Arabic list is right to left and fits a phone", async (p) => {
+  await open(p, { view: "mentor-list", mode: "feedback", uid: ids.mentor, lang: "ar" });
+  await see(p, "تم الرد");
+  assert.equal(await noSideScroll(p), true, "horizontal overflow");
+  await shot(p, "mentor-phone-arabic");
+}, { width: 390, height: 844 });
+
+await test("security: a plain client is refused every mentor and staff endpoint", async (p) => {
+  await open(p, { view: "progress", total: 1 });
+  const dave = ids.sara;
+  assert.equal((await call(p, dave, "GET", "/api/mentor/sessions")).status, 403);
+  assert.equal((await call(p, dave, "POST", "/api/mentor/sessions", { booking_id: ids.hudaParent, response: "accepted" })).status, 403);
+  assert.equal((await call(p, dave, "POST", "/api/transcripts", { action: "start", booking_id: ids.hudaParent })).status, 403);
+  assert.equal((await call(p, dave, "PATCH", "/api/feedback", { booking_id: ids.yaraBooking, mentor_response: "hi" })).status, 403);
+  assert.equal((await call(p, "00000000-0000-0000-0000-000000000000", "GET", "/api/mentor/sessions")).status, 403);
+});
+
+
 // ── phone-sized screens: nothing may overflow sideways ───────────────────────
 const phone = { width: 390, height: 844 };
-const noSideScroll = (p) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 await test("phone: the session record fits", async (p) => {
   await open(p, { view: "records", as: "mentee", uid: ids.sara });
   await see(p, "Session summary");

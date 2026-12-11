@@ -50,6 +50,7 @@ const MIGRATIONS = [
   "exclusive_slots_and_continuation_migration.sql",
   "booking_changes_migration.sql",
   "session_records_migration.sql",
+  "platform_features_migration.sql",
 ];
 
 export async function createDb(): Promise<PGlite> {
@@ -98,7 +99,7 @@ export class World {
     return row.r as T;
   }
 
-  async user(role: "user" | "admin" = "user", name?: string) {
+  async user(role: "user" | "admin" | "mentor" = "user", name?: string) {
     const uid = id();
     await this.q(`insert into profiles(id,email,full_name,role) values($1,$2,$3,$4)`, [
       uid, `${uid.slice(0, 8)}@test.dev`, name ?? `${role}-${uid.slice(0, 4)}`, role]);

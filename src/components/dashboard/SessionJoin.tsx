@@ -7,6 +7,8 @@ import { joinState, meetingLink, linkAppearsNote, type JoinState } from "@/lib/m
 interface Props {
   startsAt: string;
   bookingLink?: string | null;
+  /** When given, the button opens the in-app video room instead of the external link. */
+  bookingId?: string;
   locale: string;
 }
 
@@ -16,7 +18,7 @@ interface Props {
  * Re-evaluates on a timer so a client already sitting on the page sees the
  * button appear at the right minute instead of having to reload.
  */
-export default function SessionJoin({ startsAt, bookingLink, locale }: Props) {
+export default function SessionJoin({ startsAt, bookingLink, bookingId, locale }: Props) {
   const isAr = locale === "ar";
   const [state, setState] = useState<JoinState>(() => joinState(startsAt));
 
@@ -30,9 +32,8 @@ export default function SessionJoin({ startsAt, bookingLink, locale }: Props) {
   if (state === "open") {
     return (
       <a
-        href={meetingLink(bookingLink)}
-        target="_blank"
-        rel="noopener noreferrer"
+        href={bookingId ? `/${locale}/session/${bookingId}` : meetingLink(bookingLink)}
+        {...(bookingId ? {} : { target: "_blank", rel: "noopener noreferrer" })}
         style={{
           display: "flex", alignItems: "center", gap: "10px",
           padding: "14px 16px", borderRadius: "10px",

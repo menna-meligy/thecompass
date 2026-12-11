@@ -3,6 +3,10 @@ import SessionRecords from "@/components/sessions/SessionRecords";
 import WorkshopBookingPanel from "@/components/workshops/WorkshopBookingPanel";
 import ChangeSession from "@/components/booking/ChangeSession";
 import WorkshopProgress from "@/components/booking/WorkshopProgress";
+import ChatWidget from "@/components/chat/ChatWidget";
+import FeedbackPanel from "@/components/session/FeedbackPanel";
+import TranscriptPanel from "@/components/session/TranscriptPanel";
+import MentorSessionList from "@/components/layout/MentorSessionList";
 
 /**
  * The real components, mounted on a bare page. Which one, as whom, and in which
@@ -72,6 +76,14 @@ function App() {
           compact={q.get("compact") === "1"}
         />
       );
+    case "chat":
+      return <><p className="text-white">Page behind the chat</p><ChatWidget /></>;
+    case "feedback":
+      return <FeedbackPanel bookingId={q.get("booking")!} isAr={isAr} staff={q.get("staff") === "1"} />;
+    case "transcript":
+      return <TranscriptPanel bookingId={q.get("booking")!} isAr={isAr} staff={q.get("staff") === "1"} />;
+    case "mentor-list":
+      return <MentorSessionList mode={(q.get("mode") as "sessions" | "feedback") ?? "sessions"} />;
     default:
       return <p>unknown view</p>;
   }

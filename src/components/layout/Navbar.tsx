@@ -208,6 +208,17 @@ export function Navbar({ user }: NavbarProps) {
                           </Link>
                         )}
 
+{user.role === "mentor" && (
+                          <Link
+                            href={`/${locale}/mentor`}
+                            className="flex items-center gap-3 px-4 py-2.5 text-sm text-white/70 hover:text-white hover:bg-[rgba(245,158,11,0.08)] transition-colors"
+                            onClick={() => setUserMenuOpen(false)}
+                          >
+                            <ShieldCheck className="h-4 w-4 text-[#F59E0B]" />
+                            {locale === "ar" ? "منطقة المرشد" : "Mentor area"}
+                          </Link>
+                        )}
+
                         <div className="my-1 mx-3 h-px bg-[rgba(245,158,11,0.12)]" />
 
                         <button
@@ -359,6 +370,17 @@ export function Navbar({ user }: NavbarProps) {
                   >
                     <ShieldCheck className="h-4 w-4 text-[#F59E0B]" />
                     {t("admin")}
+                  </Link>
+                )}
+
+{user.role === "mentor" && (
+                  <Link
+                    href={`/${locale}/mentor`}
+                    onClick={() => setMobileOpen(false)}
+                    className="flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium text-white/70 hover:bg-[rgba(245,158,11,0.08)] hover:text-white transition-colors"
+                  >
+                    <ShieldCheck className="h-4 w-4 text-[#F59E0B]" />
+                    {locale === "ar" ? "منطقة المرشد" : "Mentor area"}
                   </Link>
                 )}
 

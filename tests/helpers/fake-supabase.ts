@@ -7,6 +7,9 @@
  * object storage, and (in fake-mail.ts) email.
  */
 import type { PGlite } from "@electric-sql/pglite";
+import { Query } from "./pgrest";
+
+const table = (t: string) => new Query(t, () => fake.db!);
 
 type Meta = Map<string, { names: string[]; types: string[] }>;
 
@@ -16,7 +19,7 @@ export const fake = {
   rpcMeta: null as Meta | null,
   userId: null as string | null,
   email: null as string | null,
-  storage: new Map<string, { size: number; contentType: string }>(),
+  storage: new Map<string, { size: number; contentType: string; bytes?: Buffer }>(),
   /** Make uploads whose path matches this fail, to test cleanup. */
   failUploadsMatching: null as RegExp | null,
 };
@@ -81,54 +84,22 @@ async function rpc(name: string, args: Record<string, unknown> = {}) {
   }
 }
 
-// ── a deliberately tiny table reader: from(t).select(cols).eq(c, v) ────────
-class Reader implements PromiseLike<{ data: unknown; error: unknown }> {
-  private wheres: [string, unknown][] = [];
-  private cols = "*";
-  constructor(private table: string) {}
-  select(cols = "*") {
-    if (!/^[a-z_*, ]+$/i.test(cols)) throw new Error(`fake-supabase: embeds are not supported (${cols}); use rpc`);
-    this.cols = cols;
-    return this;
-  }
-  eq(col: string, val: unknown) {
-    if (!/^[a-z_]+$/i.test(col)) throw new Error("bad column");
-    this.wheres.push([col, val]);
-    return this;
-  }
-  private async run() {
-    const db = fake.db!;
-    const where = this.wheres.map(([c], i) => `${c} = $${i + 1}`).join(" and ");
-    const sql = `select ${this.cols} from public.${this.table}${where ? ` where ${where}` : ""}`;
-    try {
-      return { data: (await db.query(sql, this.wheres.map(([, v]) => v))).rows, error: null };
-    } catch (e) {
-      return { data: null, error: { message: (e as Error).message } };
-    }
-  }
-  async maybeSingle() {
-    const r = await this.run();
-    return { data: (r.data as unknown[] | null)?.[0] ?? null, error: r.error };
-  }
-  async single() {
-    return this.maybeSingle();
-  }
-  then<R1 = { data: unknown; error: unknown }, R2 = never>(
-    ok?: ((v: { data: unknown; error: unknown }) => R1 | PromiseLike<R1>) | null,
-    bad?: ((e: unknown) => R2 | PromiseLike<R2>) | null,
-  ): PromiseLike<R1 | R2> {
-    return this.run().then(ok, bad);
-  }
-}
-
 // ── storage ────────────────────────────────────────────────────────────────
 function storage() {
   return {
     from: (bucket: string) => ({
       async upload(path: string, body: Buffer, opts: { contentType: string }) {
         if (fake.failUploadsMatching?.test(path)) return { error: { message: "disk full" } };
-        fake.storage.set(`${bucket}/${path}`, { size: body.length, contentType: opts.contentType });
+        fake.storage.set(`${bucket}/${path}`, { size: body.length, contentType: opts.contentType, bytes: body });
         return { error: null };
+      },
+      async createSignedUploadUrl(path: string) {
+        return { data: { path, token: "tok-" + path, signedUrl: `https://files.test/${bucket}/${path}` }, error: null };
+      },
+      async download(path: string) {
+        const f = fake.storage.get(`${bucket}/${path}`);
+        if (!f) return { data: null, error: { message: "not found" } };
+        return { data: new Blob([new Uint8Array(f.bytes ?? Buffer.alloc(f.size))]), error: null };
       },
       async remove(paths: string[]) {
         for (const p of paths) fake.storage.delete(`${bucket}/${p}`);
@@ -159,11 +130,11 @@ export async function createClient() {
         };
       },
     },
-    from: (t: string) => new Reader(t),
+    from: (t: string) => table(t),
     rpc,
   };
 }
 
 export async function createAdminClient() {
-  return { from: (t: string) => new Reader(t), rpc, storage: storage() };
+  return { from: (t: string) => table(t), rpc, storage: storage() };
 }

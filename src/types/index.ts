@@ -1,4 +1,4 @@
-export type UserRole = "user" | "admin";
+export type UserRole = "user" | "admin" | "mentor";
 export type SessionType = "group" | "individual";
 export type SessionStatus = "draft" | "published" | "completed";
 export type BookingStatus = "pending" | "confirmed" | "attended" | "cancelled" | "completed";

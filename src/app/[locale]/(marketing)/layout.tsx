@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import Navbar from "@/components/layout/Navbar";
 import Footer from "@/components/layout/Footer";
+import ChatWidget from "@/components/chat/ChatWidget";
 import type { Profile } from "@/types/index";
 
 export default async function MarketingLayout({ children }: { children: React.ReactNode }) {
@@ -24,6 +25,7 @@ export default async function MarketingLayout({ children }: { children: React.Re
       <Navbar user={profile} />
       <main className="flex-1">{children}</main>
       <Footer />
+      <ChatWidget />
     </>
   );
 }

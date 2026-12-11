@@ -388,6 +388,7 @@ export default async function BookingsPage() {
                         <div style={{ height: "1px", background: "rgba(255,255,255,0.06)", margin: "12px 0" }} />
                         <SessionJoin
                           startsAt={sessionStartsAt}
+                          bookingId={booking.id}
                           bookingLink={(booking as unknown as { google_meet_link?: string | null }).google_meet_link}
                           locale={locale}
                         />
