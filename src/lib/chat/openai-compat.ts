@@ -13,7 +13,7 @@ export async function runOpenAICompat(
   const url = gemini
     ? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     : "https://api.groq.com/openai/v1/chat/completions";
-  const model = process.env.CHAT_MODEL_FREE || (gemini ? "gemini-2.5-flash" : "llama-3.3-70b-versatile");
+  const model = process.env.CHAT_MODEL_FREE || (gemini ? "gemini-3.5-flash-lite" : "llama-3.3-70b-versatile");
   const tools = TOOLS.map((t) => ({
     type: "function",
     function: { name: t.name, description: t.description, parameters: t.input_schema },
