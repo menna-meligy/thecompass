@@ -38,10 +38,10 @@ export default function ChatWidget() {
   const endRef = useRef<HTMLDivElement>(null);
 
   const t = {
-    title: isAr ? "اسأل بوصلة" : "Ask Bosla",
+    title: isAr ? "اسأل البوصلة" : "Ask The Compass",
     hello: isAr
-      ? "أهلاً! أنا بوصلة. اسألني عن المنح والقبول في الجامعات: الشروط، التمويل، والمواعيد."
-      : "Hi! I'm Bosla. Ask me about scholarships and university admissions: requirements, funding and timing.",
+      ? "أهلاً! أنا البوصلة. اسألني عن المنح والقبول في الجامعات: الشروط، التمويل، والمواعيد."
+      : "Hi! I'm The Compass. Ask me about scholarships and university admissions: requirements, funding and timing.",
     placeholder: isAr ? "اكتب سؤالك…" : "Type your question…",
     error: isAr ? "حصلت مشكلة. جرّب تاني بعد شوية." : "Something went wrong. Please try again.",
     unavailable: isAr ? "المساعد مش متاح دلوقتي." : "The assistant is unavailable right now.",

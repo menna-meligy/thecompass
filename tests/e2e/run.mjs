@@ -455,7 +455,7 @@ const bubble = (p) => p.locator("div[role=dialog]");
 
 await test("chat: opens, offers starters, answers from the database with the official link", async (p) => {
   await open(p, { view: "chat" });
-  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await p.getByRole("button", { name: "Ask The Compass" }).click();
   await see(p, /Ask me about scholarships/);
   await p.getByRole("button", { name: /Chevening requirements/ }).click();
   await see(p, /Here is what I found/);
@@ -475,7 +475,7 @@ await test("chat: opens, offers starters, answers from the database with the off
 
 await test("chat: Arabic, right-to-left, answers from the same data", async (p) => {
   await open(p, { view: "chat", lang: "ar" });
-  await p.getByRole("button", { name: "اسأل بوصلة" }).click();
+  await p.getByRole("button", { name: "اسأل البوصلة" }).click();
   assert.equal(await bubble(p).getAttribute("dir"), "rtl");
   await p.getByPlaceholder("اكتب سؤالك…").fill("إيه المنح المتاحة في ألمانيا؟");
   await p.keyboard.press("Enter");
@@ -486,7 +486,7 @@ await test("chat: Arabic, right-to-left, answers from the same data", async (p) 
 
 await test("chat: a programme that isn't in the data gets an honest 'don't have it'", async (p) => {
   await open(p, { view: "chat" });
-  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await p.getByRole("button", { name: "Ask The Compass" }).click();
   await p.getByPlaceholder("Type your question…").fill("tell me about atlantis grant");
   await p.getByRole("button", { name: "Send" }).click();
   await see(p, /don't have that programme/);
@@ -494,7 +494,7 @@ await test("chat: a programme that isn't in the data gets an honest 'don't have 
 
 await test("chat: a reply containing markup is shown as text and runs nothing", async (p) => {
   await open(p, { view: "chat" });
-  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await p.getByRole("button", { name: "Ask The Compass" }).click();
   await p.getByPlaceholder("Type your question…").fill("xss please");
   await p.getByRole("button", { name: "Send" }).click();
   await see(p, /<img src=x onerror/);
@@ -504,17 +504,17 @@ await test("chat: a reply containing markup is shown as text and runs nothing", 
 
 await test("chat: empty input can't be sent, and the panel closes", async (p) => {
   await open(p, { view: "chat" });
-  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await p.getByRole("button", { name: "Ask The Compass" }).click();
   assert.equal(await p.getByRole("button", { name: "Send" }).isDisabled(), true);
   await p.getByPlaceholder("Type your question…").fill("   ");
   assert.equal(await p.getByRole("button", { name: "Send" }).isDisabled(), true);
   await p.getByRole("button", { name: "Close" }).click();
-  await p.getByRole("button", { name: "Ask Bosla" }).waitFor();
+  await p.getByRole("button", { name: "Ask The Compass" }).waitFor();
 });
 
 await test("phone: the chat panel fits the screen", async (p) => {
   await open(p, { view: "chat" });
-  await p.getByRole("button", { name: "Ask Bosla" }).click();
+  await p.getByRole("button", { name: "Ask The Compass" }).click();
   await see(p, /Ask me about scholarships/);
   assert.equal(await noSideScroll(p), true, "horizontal overflow");
   const box = await bubble(p).boundingBox();
