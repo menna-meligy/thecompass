@@ -3,6 +3,7 @@ import { SYSTEM_PROMPT, TOOLS } from "./knowledge";
 // Free-tier fallback: Gemini or Groq through their OpenAI-compatible endpoints.
 // Same system prompt and same search_scholarships tool as the Anthropic path.
 const MAX_TOOL_ROUNDS = 3;
+const EMPTY = "Sorry, I could not answer that just now. Please try again. / معلش مقدرتش أجاوب دلوقتي، جرّب تاني.";
 
 export async function runOpenAICompat(
   apiKey: string,
@@ -40,7 +41,7 @@ export async function runOpenAICompat(
     if (!res?.ok) throw new Error(`free model ${lastErr}`);
     const msg = (await res.json())?.choices?.[0]?.message;
     const calls = msg?.tool_calls;
-    if (!calls?.length || round === MAX_TOOL_ROUNDS) return String(msg?.content ?? "").trim() || "…";
+    if (!calls?.length || round === MAX_TOOL_ROUNDS) return String(msg?.content ?? "").trim() || EMPTY;
     convo.push(msg);
     for (const c of calls) {
       let args: any = {};
@@ -48,5 +49,5 @@ export async function runOpenAICompat(
       convo.push({ role: "tool", tool_call_id: c.id, content: await search(args) });
     }
   }
-  return "…";
+  return EMPTY;
 }
