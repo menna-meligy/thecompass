@@ -10,6 +10,7 @@ export async function runOpenAICompat(
   gemini: boolean,
   messages: { role: string; content: string }[],
   search: (args: any) => Promise<string>,
+  onStatus: (s: string) => void = () => {},
 ): Promise<string> {
   const url = gemini
     ? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
@@ -41,6 +42,7 @@ export async function runOpenAICompat(
     if (!res?.ok) throw new Error(`free model ${lastErr}`);
     const msg = (await res.json())?.choices?.[0]?.message;
     const calls = msg?.tool_calls;
+    if (!calls?.length || round === MAX_TOOL_ROUNDS) onStatus("writing");
     if (!calls?.length || round === MAX_TOOL_ROUNDS) return String(msg?.content ?? "").trim() || EMPTY;
     convo.push(msg);
     for (const c of calls) {

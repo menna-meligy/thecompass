@@ -25,6 +25,9 @@ function limited(ip: string): boolean {
   return recent.length > 12;
 }
 
+type Status = (s: string) => void;
+type Result = { reply: string } | { error: string; status: number };
+
 export async function POST(req: NextRequest) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   if (limited(ip)) return NextResponse.json({ error: "rate_limited" }, { status: 429 });
@@ -46,67 +49,88 @@ export async function POST(req: NextRequest) {
   while (messages[0].role !== "user") messages.shift();
 
   const db = (await createAdminClient()) as unknown as { from: (t: string) => any };
+  const wantStream = body?.stream === true;
+  const msgsForModel = messages;
 
-  // Free-tier path (Gemini or Groq, OpenAI-compatible) used when no Anthropic key is set.
-  if (!key) {
+  const run = async (onStatus: Status): Promise<Result> => {
+    const lookup = async (args: any): Promise<string> => {
+      onStatus("searching");
+      try {
+        const rows = await searchScholarships(db, args);
+        onStatus("reading");
+        return rows.length ? JSON.stringify(rows) : "No matching programmes in the database.";
+      } catch (e) {
+        logError(e, { where: "api/chat", op: "search" });
+        return "The database lookup failed. Tell the user to try again.";
+      }
+    };
+    onStatus("thinking");
+
+    if (!key) {
+      try {
+        const reply = await runOpenAICompat(freeKey!, !!process.env.GEMINI_API_KEY, msgsForModel as { role: string; content: string }[], lookup, onStatus);
+        return { reply };
+      } catch (e) {
+        logError(e, { where: "api/chat", op: "model-free" });
+        return { error: "failed", status: 502 };
+      }
+    }
+
+    const client = new Anthropic({ apiKey: key });
     try {
-      const reply = await runOpenAICompat(freeKey!, !!process.env.GEMINI_API_KEY, messages as { role: string; content: string }[], async (args) => {
-        try {
-          const rows = await searchScholarships(db, args);
-          return rows.length ? JSON.stringify(rows) : "No matching programmes in the database.";
-        } catch (e) {
-          logError(e, { where: "api/chat", op: "search" });
-          return "The database lookup failed. Tell the user to try again.";
+      const convo = [...msgsForModel];
+      for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+        const res = await client.messages.create({
+          model: CHAT_MODEL,
+          max_tokens: 900,
+          system: SYSTEM_PROMPT,
+          tools: TOOLS,
+          messages: convo,
+        });
+
+        if (res.stop_reason !== "tool_use" || round === MAX_TOOL_ROUNDS) {
+          onStatus("writing");
+          const reply = res.content
+            .filter((b): b is Anthropic.TextBlock => b.type === "text")
+            .map((b) => b.text)
+            .join("\n")
+            .trim();
+          return { reply: reply || "…" };
         }
-      });
-      return NextResponse.json({ reply });
+
+        convo.push({ role: "assistant", content: res.content });
+        const results: Anthropic.ToolResultBlockParam[] = [];
+        for (const block of res.content) {
+          if (block.type !== "tool_use") continue;
+          results.push({ type: "tool_result", tool_use_id: block.id, content: await lookup(block.input) });
+        }
+        convo.push({ role: "user", content: results });
+      }
+      return { reply: "…" };
     } catch (e) {
-      logError(e, { where: "api/chat", op: "model-free" });
-      return NextResponse.json({ error: "failed" }, { status: 502 });
+      logError(e, { where: "api/chat", op: "model" });
+      return { error: "failed", status: 502 };
     }
+  };
+
+  if (!wantStream) {
+    const r = await run(() => {});
+    return "reply" in r ? NextResponse.json({ reply: r.reply }) : NextResponse.json({ error: r.error }, { status: r.status });
   }
 
-  const client = new Anthropic({ apiKey: key });
-
-  try {
-    const convo = [...messages];
-    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-      const res = await client.messages.create({
-        model: CHAT_MODEL,
-        max_tokens: 900,
-        system: SYSTEM_PROMPT,
-        tools: TOOLS,
-        messages: convo,
-      });
-
-      if (res.stop_reason !== "tool_use" || round === MAX_TOOL_ROUNDS) {
-        const reply = res.content
-          .filter((b): b is Anthropic.TextBlock => b.type === "text")
-          .map((b) => b.text)
-          .join("\n")
-          .trim();
-        return NextResponse.json({ reply: reply || "…" });
+  // Streaming: one JSON object per line, {status} while working, then {reply} or {error}.
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const out = (o: unknown) => controller.enqueue(enc.encode(JSON.stringify(o) + "\n"));
+      try {
+        const r = await run((status) => out({ status }));
+        out(r);
+      } catch {
+        out({ error: "failed" });
       }
-
-      convo.push({ role: "assistant", content: res.content });
-      const results: Anthropic.ToolResultBlockParam[] = [];
-      for (const block of res.content) {
-        if (block.type !== "tool_use") continue;
-        let content: string;
-        try {
-          const rows = await searchScholarships(db, block.input as any);
-          content = rows.length ? JSON.stringify(rows) : "No matching programmes in the database.";
-        } catch (e) {
-          logError(e, { where: "api/chat", op: "search" });
-          content = "The database lookup failed. Tell the user to try again.";
-        }
-        results.push({ type: "tool_result", tool_use_id: block.id, content });
-      }
-      convo.push({ role: "user", content: results });
-    }
-    return NextResponse.json({ reply: "…" });
-  } catch (e) {
-    logError(e, { where: "api/chat", op: "model" });
-    return NextResponse.json({ error: "failed" }, { status: 502 });
-  }
+      controller.close();
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" } });
 }

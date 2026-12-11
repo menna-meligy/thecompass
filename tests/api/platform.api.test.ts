@@ -131,6 +131,23 @@ describe("chatbot", () => {
     expect(rows[0].official_url).toBe("https://www.chevening.org");
   });
 
+  it("streams what it is doing, then the answer", async () => {
+    llm.script = [
+      { stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "search_scholarships", input: { country: "Germany" } }] },
+      { stop_reason: "end_turn", content: [{ type: "text", text: "Here you go" }] },
+    ];
+    const r = await chat.POST(
+      new NextRequest("http://localhost/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": "7.7.7.7" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "germany" }], stream: true }),
+      }),
+    );
+    const events = (await r.text()).trim().split("\n").map((l) => JSON.parse(l));
+    expect(events.map((e) => e.status).filter(Boolean)).toEqual(["thinking", "searching", "reading", "writing"]);
+    expect(events.at(-1)).toEqual({ reply: "Here you go" });
+  });
+
   it("filters by country and level", async () => {
     llm.script = [
       { stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "search_scholarships", input: { country: "Germany", level: "master" } }] },

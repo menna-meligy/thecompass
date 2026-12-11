@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
-import { MessageCircle, Send, X } from "lucide-react";
+import { Loader2, MessageCircle, Send, X } from "lucide-react";
 
 interface Msg {
   role: "user" | "assistant";
@@ -33,6 +33,7 @@ export default function ChatWidget() {
   const isAr = locale === "ar";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("thinking");
   const [input, setInput] = useState("");
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
@@ -46,6 +47,9 @@ export default function ChatWidget() {
     error: isAr ? "حصلت مشكلة. جرّب تاني بعد شوية." : "Something went wrong. Please try again.",
     unavailable: isAr ? "المساعد مش متاح دلوقتي." : "The assistant is unavailable right now.",
     wait: isAr ? "استنى شوية قبل الرسالة الجاية." : "Please wait a moment before the next message.",
+    steps: (isAr
+      ? { thinking: "بفهم سؤالك…", searching: "بدوّر في قاعدة المنح…", reading: "بقرا النتائج…", writing: "بكتب الإجابة…" }
+      : { thinking: "Understanding your question…", searching: "Searching the scholarship database…", reading: "Reading the results…", writing: "Writing the answer…" }) as Record<string, string>,
     suggestions: isAr
       ? ["إيه المنح المتاحة لماجستير في ألمانيا؟", "شروط منحة شيفنينج؟", "أقدم إزاي لجامعة في بريطانيا؟"]
       : ["Which scholarships fit a master's in Germany?", "What are the Chevening requirements?", "How do I apply to a UK university?"],
@@ -63,19 +67,37 @@ export default function ChatWidget() {
     setInput("");
     setBusy(true);
     try {
+      setStatus("thinking");
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: next }),
+        body: JSON.stringify({ messages: next, stream: true }),
       });
-      const data = await res.json().catch(() => ({}));
-      const reply = res.ok
-        ? data.reply
-        : res.status === 429
-          ? t.wait
-          : res.status === 503
-            ? t.unavailable
-            : t.error;
+      let reply: string = res.status === 429 ? t.wait : res.status === 503 ? t.unavailable : t.error;
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        let got: string | null = null;
+        const handle = (line: string) => {
+          if (!line.trim()) return;
+          try {
+            const ev = JSON.parse(line);
+            if (ev.status) setStatus(ev.status);
+            else if (typeof ev.reply === "string") got = ev.reply;
+          } catch {}
+        };
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          lines.forEach(handle);
+        }
+        handle(buf);
+        if (got) reply = got;
+      }
       setMsgs([...next, { role: "assistant", content: reply }]);
     } catch {
       setMsgs([...next, { role: "assistant", content: t.error }]);
@@ -137,7 +159,12 @@ export default function ChatWidget() {
                 <Linkified text={m.content} />
               </div>
             ))}
-            {busy && <div className="max-w-[85%] rounded-xl bg-white/10 px-3 py-2 text-white/50">…</div>}
+            {busy && (
+              <div className="flex max-w-[85%] items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-white/70" role="status" aria-live="polite">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#F59E0B]" />
+                <span>{t.steps[status] ?? t.steps.thinking}</span>
+              </div>
+            )}
             <div ref={endRef} />
           </div>
 
