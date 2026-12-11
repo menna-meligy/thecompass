@@ -6,7 +6,7 @@ import { runOpenAICompat } from "@/lib/chat/openai-compat";
 import { logError } from "@/lib/observability/logger";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 const MAX_MESSAGES = 12;
 const MAX_CHARS = 2000;

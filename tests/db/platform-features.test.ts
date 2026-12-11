@@ -5,9 +5,9 @@ describe("platform features migration", () => {
   it("seeds scholarships and admission guides, with official links, and is re-runnable", async () => {
     const w = await createWorld();
     const n = await w.one(`select count(*)::int c from scholarships`);
-    expect(n.c).toBeGreaterThanOrEqual(10);
+    expect(n.c).toBeGreaterThanOrEqual(15);
     expect((await w.one(`select count(*)::int c from scholarships where official_url !~ '^https://'`)).c).toBe(0);
-    expect((await w.one(`select count(*)::int c from scholarships where kind='admission'`)).c).toBe(2);
+    expect((await w.one(`select count(*)::int c from scholarships where kind='admission'`)).c).toBe(4);
   });
 
   it("lets a mentor write as mentor, but never a plain user", async () => {

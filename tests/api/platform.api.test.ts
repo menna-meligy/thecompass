@@ -138,7 +138,7 @@ describe("chatbot", () => {
     ];
     await send([{ role: "user", content: "germany master" }], "5.5.5.5");
     const rows = JSON.parse(llm.calls[1].messages.at(-1).content[0].content);
-    expect(rows.map((x: any) => x.provider)).toEqual([expect.stringContaining("DAAD")]);
+    expect(rows.map((x: any) => x.provider).sort()).toEqual(["General", expect.stringContaining("DAAD")].sort());
   });
 
   it("tells the model when nothing matches, instead of letting it guess", async () => {
