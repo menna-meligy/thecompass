@@ -26,6 +26,17 @@ function limited(ip: string): boolean {
 }
 
 type Status = (s: string) => void;
+
+/** The model sometimes invents a domain for the Book page; force the real one. */
+function fixLinks(text: string, origin: string): string {
+  return text
+    .replace(/https?:\/\/[^\s/)]+(\/(?:ar|en)\/book)/gi, `${origin}$1`)
+    .replace(/(^|[\s(])(\/(?:ar|en)\/book)\b/g, `$1${origin}$2`);
+}
+const DB_DOWN = {
+  ar: "معلش، قاعدة بيانات المنح مش متاحة دلوقتي فمش هقدر أديك معلومات دقيقة. جرّب تاني بعد شوية، أو احجز جلسة مع المرشد من صفحة الحجز.",
+  en: "Sorry, the scholarship database is unavailable right now, so I can't give you accurate details. Please try again shortly, or book a session with the mentor from the Book page.",
+};
 type Result = { reply: string } | { error: string; status: number };
 
 export async function POST(req: NextRequest) {
@@ -50,9 +61,20 @@ export async function POST(req: NextRequest) {
 
   const db = (await createAdminClient()) as unknown as { from: (t: string) => any };
   const wantStream = body?.stream === true;
+  const origin = req.nextUrl.origin;
+  const lastUser = String(messages[messages.length - 1].content);
+  const lang: "ar" | "en" = /[\u0600-\u06FF]/.test(lastUser) ? "ar" : "en";
+  let searchFailed = false;
   const msgsForModel = messages;
 
   const run = async (onStatus: Status): Promise<Result> => {
+    const r = await run0(onStatus);
+    if (!("reply" in r)) return r;
+    // A failed lookup must never be reported as "not in the database".
+    if (searchFailed) return { reply: DB_DOWN[lang] };
+    return { reply: fixLinks(r.reply, origin) };
+  };
+  const run0 = async (onStatus: Status): Promise<Result> => {
     const lookup = async (args: any): Promise<string> => {
       onStatus("searching");
       try {
@@ -61,6 +83,7 @@ export async function POST(req: NextRequest) {
         return rows.length ? JSON.stringify(rows) : "No matching programmes in the database.";
       } catch (e) {
         logError(e, { where: "api/chat", op: "search" });
+        searchFailed = true;
         return "The database lookup failed. Tell the user to try again.";
       }
     };

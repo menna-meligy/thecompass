@@ -148,6 +148,33 @@ describe("chatbot", () => {
     expect(events.at(-1)).toEqual({ reply: "Here you go" });
   });
 
+  it("replaces an invented domain on the Book page with the real one", async () => {
+    llm.script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "Book here: https://elbosla.com/ar/book or /en/book" }] }];
+    const r = await send([{ role: "user", content: "how do I apply" }], "8.8.8.1");
+    const { reply } = await r.json();
+    expect(reply).toBe("Book here: http://localhost/ar/book or http://localhost/en/book");
+  });
+
+  it("says the database is down (not 'not found') when the lookup fails", async () => {
+    await w.db.exec("alter table scholarships rename to scholarships_x");
+    try {
+      llm.script = [
+        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "search_scholarships", input: { country: "Germany" } }] },
+        { stop_reason: "end_turn", content: [{ type: "text", text: "I could not find any programmes in the database." }] },
+      ];
+      const ar = await (await send([{ role: "user", content: "منح ألمانيا" }], "8.8.8.2")).json();
+      expect(ar.reply).toContain("مش متاحة");
+      llm.script = [
+        { stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "search_scholarships", input: { country: "Germany" } }] },
+        { stop_reason: "end_turn", content: [{ type: "text", text: "Not in the database." }] },
+      ];
+      const en = await (await send([{ role: "user", content: "scholarships in germany" }], "8.8.8.3")).json();
+      expect(en.reply).toContain("unavailable right now");
+    } finally {
+      await w.db.exec("alter table scholarships_x rename to scholarships");
+    }
+  });
+
   it("filters by country and level", async () => {
     llm.script = [
       { stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "search_scholarships", input: { country: "Germany", level: "master" } }] },
